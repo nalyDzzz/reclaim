@@ -24,9 +24,21 @@ Bigger cleanups are listed separately and never chosen for you, since each one g
 
 **Startup.** Everything that starts with Windows in one list: the apps Task Manager shows, plus the scheduled tasks that run at sign-in or boot and the services your installed apps start automatically, which it doesn't. Apps use Task Manager's own switch, so the two always agree; tasks are disabled; services are set to start manually, so their app can still start them. Entries whose program is gone are flagged. Nothing is deleted.
 
-**Debloat.** Remove preinstalled Store apps, Widgets included, with the commonly removed ones flagged and notes on the ones some people need (Xbox, Phone Link…). Run as administrator, Reclaim also removes the copy Windows keeps for new accounts, so feature updates don't put the app back; apps you removed earlier that Windows still keeps a copy of are listed separately. Plus reversible switches for ads and suggestions, Bing in Start, Recall, telemetry, the taskbar (left alignment, search, Task View, seconds in the clock), File Explorer (This PC, Gallery, the classic right-click menu), gaming (mouse acceleration, the Sticky Keys prompt, Game Bar recording), and Fast Startup. Reclaim remembers what you changed and checks on each start whether Windows turned ads, suggestions, or tracking back on, with one click to redo it.
+**Debloat.** Remove preinstalled Store apps, Widgets and Copilot included, with the commonly removed ones flagged and notes on the ones some people need (Xbox, Phone Link…). Run as administrator, Reclaim also removes the copy Windows keeps for new accounts, so feature updates don't put the app back; apps you removed earlier that Windows still keeps a copy of are listed separately. Plus about 70 reversible switches, searchable, in groups:
 
-**Quick setup.** Presets (Essentials, Privacy, Gaming) list every change before they make any, and can make a System Restore point first. Save your setup to a file and load it on another PC to repeat it there.
+- Privacy: telemetry, activity history, app launch tracking, location, Find My Device, feedback prompts, online speech recognition, background Store apps
+- Ads and suggestions in Start, Settings, the lock screen, and the desktop (Spotlight), Bing in search, and apps Windows or device makers install on their own
+- Copilot and AI: Copilot, Recall, Click to Do, the AI service, and the AI in Notepad and Paint
+- Microsoft Edge: ads and shopping, its prompts, Copilot and the sidebar, data collection, and running in the background
+- OneDrive: uninstall it (with a warning when it's backing up your folders), hide it in File Explorer, turn off its ads, or keep it from running
+- Windows Update: driver updates, restarting while you're signed in, early feature updates, sharing updates with other PCs
+- Start and the taskbar, File Explorer (This PC, Home, Gallery, duplicate USB drives, the classic right-click menu), snapping and Alt+Tab, dark mode, transparency, and animations
+- Gaming (mouse acceleration, the Sticky Keys prompt, Game Bar) and system settings (Fast Startup, notifications, automatic drive encryption, Storage Sense, long paths, blue screen details)
+- Windows features: WSL, Windows Sandbox, Hyper-V, and .NET Framework 3.5
+
+Reclaim remembers what you changed and checks on each start whether Windows turned ads, suggestions, tracking, or AI back on, with one click to redo it.
+
+**Quick setup.** Presets (Essentials, Privacy, Gaming, No AI) list every change before they make any, and can make a System Restore point first. Save your setup to a file and load it on another PC to repeat it there, or give accounts made later on this PC the same settings.
 
 ## Safety model
 
@@ -57,7 +69,7 @@ src-tauri/src/
   programs/             registry reader, icons, uninstaller, leftovers
   storage/              parallel scanner and in-memory size tree
   cleaner/              cleanup targets and deletion
-  debloat/              AppX packages, registry tweaks, and checks for undone changes
+  debloat/              AppX packages, the tweak catalog, Windows features, and checks for undone changes
   startup.rs            Run keys, Startup folders, logon tasks, auto-start services
   remembered.rs         what the user changed, so undone changes can be spotted
   paths.rs              known folders and the protected-path rules

@@ -5,17 +5,23 @@ use serde::Serialize;
 
 use super::tweaks;
 
-/// What every preset turns off: ads, suggestions, and apps Windows installs
-/// on its own.
+/// What every preset turns off: ads, suggestions, nagging, and apps Windows
+/// installs on its own.
 const ESSENTIALS: &[&str] = &[
     "start-recommendations",
     "silent-installs",
+    "device-apps",
     "tips",
     "lock-screen-ads",
     "settings-suggestions",
+    "spotlight-icon",
     "bing-search",
     "advertising-id",
     "tailored-experiences",
+    "feedback",
+    "onedrive-ads",
+    "edge-ads",
+    "edge-nags",
 ];
 
 struct Definition {
@@ -24,26 +30,47 @@ struct Definition {
     description: &'static str,
     /// Tweaks on top of the essentials.
     extra: &'static [&'static str],
+    /// Store apps to remove on top of the commonly removed ones.
+    apps: &'static [&'static str],
 }
 
 const PRESETS: &[Definition] = &[
     Definition {
         id: "essentials",
         name: "Essentials",
-        description: "Turns off ads, suggestions, and apps Windows installs on its own, and removes the preinstalled apps most people never open.",
+        description: "Turns off ads, suggestions, prompts, and apps Windows installs on its own, in Windows and in Edge, and removes the preinstalled apps most people never open.",
         extra: &[],
+        apps: &[],
     },
     Definition {
         id: "privacy",
         name: "Privacy",
-        description: "Essentials, plus the least diagnostic data your edition of Windows allows, no activity history, and no Recall snapshots.",
-        extra: &["telemetry", "activity-history", "recall"],
+        description: "Essentials, plus the least diagnostic data your edition of Windows allows, and no activity history, app tracking, online speech recognition, Recall, or Click to Do. Edge sends less, and updates aren't shared with other PCs.",
+        extra: &[
+            "telemetry",
+            "activity-history",
+            "app-launch-tracking",
+            "online-speech",
+            "recall",
+            "click-to-do",
+            "edge-data",
+            "delivery-optimization",
+        ],
+        apps: &[],
     },
     Definition {
         id: "gaming",
         name: "Gaming",
         description: "Essentials, plus raw mouse movement and no Sticky Keys prompt in the middle of a game. Xbox apps and Game Bar stay.",
         extra: &["mouse-acceleration", "accessibility-shortcuts"],
+        apps: &[],
+    },
+    Definition {
+        id: "ai",
+        name: "No AI",
+        description: "Essentials, plus Copilot, Recall, and Click to Do turned off, the AI in Edge, Notepad, and Paint gone, and the Copilot app removed.",
+        extra: &["copilot", "recall", "click-to-do", "ai-service", "edge-ai", "notepad-ai", "paint-ai"],
+        apps: &["Microsoft.Copilot"],
     },
 ];
 
@@ -57,6 +84,8 @@ pub struct Preset {
     tweaks: Vec<&'static str>,
     /// Every preset removes the commonly removed Store apps.
     remove_apps: bool,
+    /// Package names of Store apps it removes on top of those.
+    apps: &'static [&'static str],
 }
 
 #[tauri::command]
@@ -69,6 +98,7 @@ pub fn list_presets() -> Vec<Preset> {
             description: p.description,
             tweaks: ESSENTIALS.iter().chain(p.extra).copied().filter(|id| tweaks::exists(id)).collect(),
             remove_apps: true,
+            apps: p.apps,
         })
         .collect()
 }

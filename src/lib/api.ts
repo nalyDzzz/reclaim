@@ -247,7 +247,19 @@ export interface Tweak {
   id: string;
   name: string;
   description: string;
-  category: "privacy" | "start" | "taskbar" | "explorer" | "gaming" | "system";
+  category:
+    | "privacy"
+    | "start"
+    | "ai"
+    | "edge"
+    | "onedrive"
+    | "updates"
+    | "taskbar"
+    | "explorer"
+    | "multitasking"
+    | "appearance"
+    | "gaming"
+    | "system";
   applied: boolean;
   requiresAdmin: boolean;
   blocked: boolean;
@@ -264,6 +276,33 @@ export interface Preset {
   tweaks: string[];
   /** Removes the commonly removed Store apps. */
   removeApps: boolean;
+  /** Package names of Store apps it removes on top of those. */
+  apps: string[];
+}
+
+/** An optional part of Windows, like WSL. */
+export interface WindowsFeature {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+}
+
+export interface OneDriveStatus {
+  /** The Apps page's ID for OneDrive, when it's installed. */
+  programId: string | null;
+  /** An account is signed in, so some files may be online only. */
+  signedIn: boolean;
+  /** Folders OneDrive is backing up, which now live inside the OneDrive folder. */
+  backedUp: string[];
+}
+
+/** A per-user setting, and whether it's on for this account and for accounts made later. */
+export interface NewAccountTweak {
+  id: string;
+  name: string;
+  mine: boolean;
+  forNew: boolean;
 }
 
 /** A Debloat setup saved to or read from a file. */
@@ -344,6 +383,14 @@ export const api = {
   listTweaks: () => invoke<Tweak[]>("list_tweaks"),
   setTweak: (id: string, enabled: boolean) => invoke<void>("set_tweak", { id, enabled }),
   restartExplorer: () => invoke<void>("restart_explorer"),
+  listFeatures: () => invoke<WindowsFeature[]>("list_features"),
+  /** Needs administrator rights, and can take minutes. */
+  setFeature: (id: string, enabled: boolean) => invoke<{ restartNeeded: boolean }>("set_feature", { id, enabled }),
+  oneDriveStatus: () => invoke<OneDriveStatus>("onedrive_status"),
+  /** Needs administrator rights. */
+  newAccountTweaks: () => invoke<NewAccountTweak[]>("new_account_tweaks"),
+  /** Needs administrator rights. Off puts back the Windows default for new accounts. */
+  setNewAccountTweaks: (ids: string[], enabled: boolean) => invoke<void>("set_new_account_tweaks", { ids, enabled }),
   listPresets: () => invoke<Preset[]>("list_presets"),
   exportSetup: (path: string) => invoke<Setup>("export_setup", { path }),
   readSetup: (path: string) => invoke<Setup>("read_setup", { path }),

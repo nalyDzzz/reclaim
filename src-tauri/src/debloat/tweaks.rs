@@ -1,38 +1,45 @@
-//! Reversible registry tweaks for privacy and Windows annoyances. Each one
-//! records how to apply it and how to put the Windows default back.
+//! Reversible tweaks for privacy and Windows annoyances. Each one records
+//! how to apply it and how to put the Windows default back. The list itself
+//! is in `catalog`.
 
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
 use anyhow::Context;
 use serde::Serialize;
-use windows::Win32::UI::WindowsAndMessaging::{SPI_SETMOUSE, SPIF_SENDCHANGE, SystemParametersInfoW};
-use winreg::RegKey;
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_ALL_ACCESS, KEY_READ, KEY_WOW64_64KEY, REG_EXPAND_SZ};
+use winreg::{RegKey, RegValue};
 
+use super::catalog::TWEAKS;
 use crate::error::CmdResult;
 use crate::remembered::{self, Remembered};
 use crate::system::{is_elevated, os_build};
 
-#[derive(Clone, Copy)]
-enum Hive {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Hive {
     User,
     Machine,
+    /// Other accounts' settings, like the Network Service account's.
+    Users,
 }
 
 impl Hive {
-    fn key(self) -> RegKey {
-        match self {
-            Hive::User => RegKey::predef(HKEY_CURRENT_USER),
-            Hive::Machine => RegKey::predef(HKEY_LOCAL_MACHINE),
-        }
+    pub(super) fn key(self) -> RegKey {
+        RegKey::predef(match self {
+            Hive::User => HKEY_CURRENT_USER,
+            Hive::Machine => HKEY_LOCAL_MACHINE,
+            Hive::Users => HKEY_USERS,
+        })
     }
 }
 
 #[derive(Clone, Copy)]
-enum Value {
+pub(super) enum Value {
     Dword(u32),
     Str(&'static str),
+    /// A string Windows expands, like `%SystemRoot%\System32\…`.
+    ExpandStr(&'static str),
     /// Flag bits saved as a decimal string, where the tweak clears the `off`
     /// bits and leaves the rest as they are. `default` is what Windows
     /// assumes when the value is missing.
@@ -40,398 +47,148 @@ enum Value {
         off: u32,
         default: u32,
     },
+    /// The tweak deletes the value.
+    Missing,
+    /// The tweak deletes the key at the write's path.
+    NoKey,
 }
 
 /// What restoring the Windows default means for one registry write.
 #[derive(Clone, Copy)]
-enum Revert {
+pub(super) enum Revert {
     Set(Value),
     DeleteValue,
     DeleteKey(&'static str),
     /// Sets a `Flags` value's bits again.
     RestoreFlags,
+    /// Leaves it as the tweak left it, for a write that only matters
+    /// together with the others.
+    Keep,
 }
 
-struct Write {
-    hive: Hive,
-    path: &'static str,
-    name: &'static str,
-    value: Value,
-    revert: Revert,
+pub(super) struct Write {
+    pub hive: Hive,
+    pub path: &'static str,
+    pub name: &'static str,
+    pub value: Value,
+    pub revert: Revert,
 }
 
-struct Tweak {
+pub(super) const fn w(hive: Hive, path: &'static str, name: &'static str, value: Value, revert: Revert) -> Write {
+    Write { hive, path, name, value, revert }
+}
+
+/// A setting that isn't a fixed set of registry values.
+pub(super) struct Custom {
+    pub applied: fn() -> bool,
+    pub set: fn(bool) -> anyhow::Result<()>,
+    /// Whether this PC has the thing the tweak changes.
+    pub present: fn() -> bool,
+}
+
+pub(super) struct Tweak {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub category: &'static str,
+    pub restart_explorer: bool,
+    /// Windows only reads it when the user signs in.
+    pub sign_out: bool,
+    /// The first Windows build that has the setting.
+    pub min_build: u32,
+    pub writes: &'static [Write],
+    /// A key that has to exist for the tweak to make sense, like a service's.
+    pub needs_key: Option<(Hive, &'static str)>,
+    pub custom: Option<&'static Custom>,
+    /// Runs after a change, to hand Windows the new setting right away.
+    pub after: Option<fn()>,
+    /// Watched for Windows undoing it, outside the watched categories.
+    pub watch: bool,
+}
+
+pub(super) const fn tweak(
     id: &'static str,
     name: &'static str,
     description: &'static str,
     category: &'static str,
-    restart_explorer: bool,
-    /// Windows only reads it when the user signs in.
-    sign_out: bool,
-    /// The first Windows build that has the setting.
-    min_build: u32,
     writes: &'static [Write],
+) -> Tweak {
+    Tweak {
+        id,
+        name,
+        description,
+        category,
+        restart_explorer: false,
+        sign_out: false,
+        min_build: 0,
+        writes,
+        needs_key: None,
+        custom: None,
+        after: None,
+        watch: false,
+    }
 }
 
-const fn w(hive: Hive, path: &'static str, name: &'static str, value: Value, revert: Revert) -> Write {
-    Write { hive, path, name, value, revert }
+pub(super) const fn custom(
+    id: &'static str,
+    name: &'static str,
+    description: &'static str,
+    category: &'static str,
+    custom: &'static Custom,
+) -> Tweak {
+    let mut t = tweak(id, name, description, category, &[]);
+    t.custom = Some(custom);
+    t
 }
 
-const CDM: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
-const MOUSE: &str = r"Control Panel\Mouse";
-/// Windows 11's first release; builds before it are Windows 10.
-const WINDOWS_11: u32 = 22000;
-/// Windows 11 22H2.
-const WINDOWS_11_22H2: u32 = 22621;
-const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
-use Hive::{Machine, User};
-use Value::{Dword, Flags, Str};
+impl Tweak {
+    pub(super) const fn explorer(mut self) -> Self {
+        self.restart_explorer = true;
+        self
+    }
 
-const TWEAKS: &[Tweak] = &[
-    Tweak {
-        id: "advertising-id",
-        name: "Turn off advertising ID",
-        description: "Stops apps from using an ID to show you personalized ads.",
-        category: "privacy",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(User, r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", Dword(0), Revert::Set(Dword(1)))],
-    },
-    Tweak {
-        id: "tailored-experiences",
-        name: "Turn off tailored experiences",
-        description: "Stops Microsoft from using diagnostic data to show you tips, ads, and recommendations.",
-        category: "privacy",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(
-            User,
-            r"Software\Microsoft\Windows\CurrentVersion\Privacy",
-            "TailoredExperiencesWithDiagnosticDataEnabled",
-            Dword(0),
-            Revert::Set(Dword(1)),
-        )],
-    },
-    Tweak {
-        id: "recall",
-        name: "Turn off Recall snapshots",
-        description: "Stops Windows from saving snapshots of your screen on Copilot+ PCs.",
-        category: "privacy",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(User, r"Software\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", Dword(1), Revert::DeleteValue)],
-    },
-    Tweak {
-        id: "telemetry",
-        name: "Send only required diagnostic data",
-        description: "Sets diagnostic data to the minimum your edition of Windows allows.",
-        category: "privacy",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(Machine, r"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", Dword(0), Revert::DeleteValue)],
-    },
-    Tweak {
-        id: "activity-history",
-        name: "Turn off activity history",
-        description: "Stops Windows from recording the apps and files you use.",
-        category: "privacy",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(Machine, r"SOFTWARE\Policies\Microsoft\Windows\System", "PublishUserActivities", Dword(0), Revert::DeleteValue)],
-    },
-    Tweak {
-        id: "bing-search",
-        name: "Keep Start search local",
-        description: "Removes Bing web results from the Start menu search box.",
-        category: "start",
-        restart_explorer: true,
-        sign_out: false,
-        min_build: 0,
-        writes: &[
-            w(User, r"Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions", Dword(1), Revert::DeleteValue),
-            w(User, r"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", Dword(0), Revert::DeleteValue),
-        ],
-    },
-    Tweak {
-        id: "start-recommendations",
-        name: "Hide promoted apps in Start",
-        description: "Turns off app suggestions and promotions in the Start menu.",
-        category: "start",
-        restart_explorer: true,
-        sign_out: false,
-        min_build: 0,
-        writes: &[
-            w(User, ADVANCED, "Start_IrisRecommendations", Dword(0), Revert::DeleteValue),
-            w(User, CDM, "SystemPaneSuggestionsEnabled", Dword(0), Revert::Set(Dword(1))),
-            w(User, CDM, "SubscribedContent-338388Enabled", Dword(0), Revert::Set(Dword(1))),
-        ],
-    },
-    Tweak {
-        id: "silent-installs",
-        name: "Stop automatic app installs",
-        description: "Prevents Windows from quietly installing promoted apps like games and streaming services.",
-        category: "start",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[
-            w(User, CDM, "SilentInstalledAppsEnabled", Dword(0), Revert::Set(Dword(1))),
-            w(User, CDM, "OemPreInstalledAppsEnabled", Dword(0), Revert::Set(Dword(1))),
-            w(User, CDM, "PreInstalledAppsEnabled", Dword(0), Revert::Set(Dword(1))),
-        ],
-    },
-    Tweak {
-        id: "tips",
-        name: "Turn off tips and suggestions",
-        description: "Hides \"get even more out of Windows\" prompts and tip notifications.",
-        category: "start",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[
-            w(User, CDM, "SubscribedContent-338389Enabled", Dword(0), Revert::Set(Dword(1))),
-            w(User, CDM, "SubscribedContent-310093Enabled", Dword(0), Revert::Set(Dword(1))),
-            w(User, CDM, "SoftLandingEnabled", Dword(0), Revert::Set(Dword(1))),
-            w(
-                User,
-                r"Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement",
-                "ScoobeSystemSettingEnabled",
-                Dword(0),
-                Revert::DeleteValue,
-            ),
-        ],
-    },
-    Tweak {
-        id: "lock-screen-ads",
-        name: "Turn off lock screen fun facts",
-        description: "Removes tips and ads layered over the lock screen picture.",
-        category: "start",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[
-            w(User, CDM, "RotatingLockScreenOverlayEnabled", Dword(0), Revert::Set(Dword(1))),
-            w(User, CDM, "SubscribedContent-338387Enabled", Dword(0), Revert::Set(Dword(1))),
-        ],
-    },
-    Tweak {
-        id: "file-extensions",
-        name: "Show file extensions",
-        description: "Shows the .exe, .pdf, .zip part of file names in File Explorer.",
-        category: "explorer",
-        restart_explorer: true,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(User, ADVANCED, "HideFileExt", Dword(0), Revert::Set(Dword(1)))],
-    },
-    Tweak {
-        id: "hidden-files",
-        name: "Show hidden files",
-        description: "Shows hidden files and folders in File Explorer.",
-        category: "explorer",
-        restart_explorer: true,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(User, ADVANCED, "Hidden", Dword(1), Revert::Set(Dword(2)))],
-    },
-    Tweak {
-        id: "classic-context-menu",
-        name: "Classic right-click menu",
-        description: "Brings back the full Windows 10 right-click menu, without the \"Show more options\" step.",
-        category: "explorer",
-        restart_explorer: true,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(
-            User,
-            r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32",
-            "",
-            Str(""),
-            Revert::DeleteKey(r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}"),
-        )],
-    },
-    Tweak {
-        id: "settings-suggestions",
-        name: "Hide suggestions in Settings",
-        description: "Removes suggested content and offers from the Settings app.",
-        category: "start",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[
-            w(User, CDM, "SubscribedContent-338393Enabled", Dword(0), Revert::Set(Dword(1))),
-            w(User, CDM, "SubscribedContent-353694Enabled", Dword(0), Revert::Set(Dword(1))),
-            w(User, CDM, "SubscribedContent-353696Enabled", Dword(0), Revert::Set(Dword(1))),
-        ],
-    },
-    Tweak {
-        id: "taskbar-left",
-        name: "Align the taskbar to the left",
-        description: "Puts Start and your apps at the left edge, the way Windows 10 had them.",
-        category: "taskbar",
-        restart_explorer: true,
-        sign_out: false,
-        min_build: WINDOWS_11,
-        writes: &[w(User, ADVANCED, "TaskbarAl", Dword(0), Revert::Set(Dword(1)))],
-    },
-    Tweak {
-        id: "taskbar-search",
-        name: "Hide the search box",
-        description: "Removes search from the taskbar. Start still searches when you open it and type.",
-        category: "taskbar",
-        restart_explorer: true,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(User, r"Software\Microsoft\Windows\CurrentVersion\Search", "SearchboxTaskbarMode", Dword(0), Revert::DeleteValue)],
-    },
-    Tweak {
-        id: "taskbar-task-view",
-        name: "Hide the Task View button",
-        description: "Removes the button for virtual desktops. Win+Tab still opens Task View.",
-        category: "taskbar",
-        restart_explorer: true,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(User, ADVANCED, "ShowTaskViewButton", Dword(0), Revert::Set(Dword(1)))],
-    },
-    Tweak {
-        id: "taskbar-never-combine",
-        name: "Never combine taskbar buttons",
-        description: "Shows each window as its own button with its title, instead of one icon per app.",
-        category: "taskbar",
-        restart_explorer: true,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(User, ADVANCED, "TaskbarGlomLevel", Dword(2), Revert::Set(Dword(0)))],
-    },
-    Tweak {
-        id: "clock-seconds",
-        name: "Show seconds in the clock",
-        description: "Adds seconds to the time on the taskbar.",
-        category: "taskbar",
-        restart_explorer: true,
-        sign_out: false,
-        min_build: WINDOWS_11_22H2,
-        writes: &[w(User, ADVANCED, "ShowSecondsInSystemClock", Dword(1), Revert::DeleteValue)],
-    },
-    Tweak {
-        id: "end-task",
-        name: "End task from the taskbar",
-        description: "Adds \"End task\" to the right-click menu of taskbar apps.",
-        category: "taskbar",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(
-            User,
-            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings",
-            "TaskbarEndTask",
-            Dword(1),
-            Revert::DeleteValue,
-        )],
-    },
-    Tweak {
-        id: "open-to-this-pc",
-        name: "Open File Explorer to This PC",
-        description: "New File Explorer windows show your drives instead of Home or Quick access.",
-        category: "explorer",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(User, ADVANCED, "LaunchTo", Dword(1), Revert::DeleteValue)],
-    },
-    Tweak {
-        id: "hide-gallery",
-        name: "Hide Gallery",
-        description: "Removes Gallery from the File Explorer side panel. Your photos stay where they are.",
-        category: "explorer",
-        restart_explorer: true,
-        sign_out: false,
-        min_build: WINDOWS_11_22H2,
-        writes: &[w(
-            User,
-            r"Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
-            "System.IsPinnedToNameSpaceTree",
-            Dword(0),
-            Revert::DeleteKey(r"Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}"),
-        )],
-    },
-    Tweak {
-        id: "mouse-acceleration",
-        name: "Turn off mouse acceleration",
-        description: "Turns off Enhance pointer precision, so the same hand movement always moves the pointer the same distance.",
-        category: "gaming",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[
-            w(User, MOUSE, "MouseSpeed", Str("0"), Revert::Set(Str("1"))),
-            w(User, MOUSE, "MouseThreshold1", Str("0"), Revert::Set(Str("6"))),
-            w(User, MOUSE, "MouseThreshold2", Str("0"), Revert::Set(Str("10"))),
-        ],
-    },
-    Tweak {
-        id: "accessibility-shortcuts",
-        name: "Turn off the Sticky Keys shortcut",
-        description: "Pressing Shift five times, or holding it down, no longer stops a game with the Sticky Keys or Filter Keys prompt.",
-        category: "gaming",
-        restart_explorer: false,
-        sign_out: true,
-        min_build: 0,
-        // Each one's "the shortcut is on" bit.
-        writes: &[
-            w(User, r"Control Panel\Accessibility\StickyKeys", "Flags", Flags { off: 0x4, default: 510 }, Revert::RestoreFlags),
-            w(User, r"Control Panel\Accessibility\Keyboard Response", "Flags", Flags { off: 0x4, default: 126 }, Revert::RestoreFlags),
-            w(User, r"Control Panel\Accessibility\ToggleKeys", "Flags", Flags { off: 0x4, default: 62 }, Revert::RestoreFlags),
-        ],
-    },
-    Tweak {
-        id: "game-captures",
-        name: "Turn off Game Bar recording",
-        description: "Turns off Game Bar's clips and screenshots, including background recording, which can cost some performance. The Game Bar overlay still opens.",
-        category: "gaming",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[
-            w(User, r"System\GameConfigStore", "GameDVR_Enabled", Dword(0), Revert::Set(Dword(1))),
-            w(User, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", Dword(0), Revert::Set(Dword(1))),
-        ],
-    },
-    Tweak {
-        id: "fast-startup",
-        name: "Turn off Fast Startup",
-        description: "Makes Shut down turn the PC fully off. Starting up takes a few seconds longer, but drivers and updates load fresh, and another operating system on the PC can safely use the drive.",
-        category: "system",
-        restart_explorer: false,
-        sign_out: false,
-        min_build: 0,
-        writes: &[w(
-            Machine,
-            r"SYSTEM\CurrentControlSet\Control\Session Manager\Power",
-            "HiberbootEnabled",
-            Dword(0),
-            Revert::Set(Dword(1)),
-        )],
-    },
-];
+    pub(super) const fn sign_out(mut self) -> Self {
+        self.sign_out = true;
+        self
+    }
+
+    pub(super) const fn since(mut self, build: u32) -> Self {
+        self.min_build = build;
+        self
+    }
+
+    pub(super) const fn needs(mut self, hive: Hive, path: &'static str) -> Self {
+        self.needs_key = Some((hive, path));
+        self
+    }
+
+    pub(super) const fn after(mut self, hook: fn()) -> Self {
+        self.after = Some(hook);
+        self
+    }
+
+    pub(super) const fn watch(mut self) -> Self {
+        self.watch = true;
+        self
+    }
+}
 
 /// Whether Reclaim watches a tweak for Windows undoing it: the ads,
-/// suggestions, tracking, and policies that feature updates turn back on.
-/// Taskbar layout, File Explorer views, and mouse and keyboard settings
+/// suggestions, tracking, AI, and policies that feature updates turn back
+/// on. Taskbar layout, File Explorer views, and mouse and keyboard settings
 /// are left out, since people change those in Windows' own settings too,
 /// and that isn't Windows undoing anything.
 fn watched(tweak: &Tweak) -> bool {
-    matches!(tweak.category, "privacy" | "start") || tweak.id == "classic-context-menu"
+    tweak.watch || matches!(tweak.category, "privacy" | "start" | "ai" | "edge" | "updates")
 }
 
 fn supported(tweak: &Tweak, build: u32) -> bool {
     build == 0 || build >= tweak.min_build
+}
+
+fn present(tweak: &Tweak) -> bool {
+    let key_there = tweak.needs_key.is_none_or(|(hive, path)| hive.key().open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY).is_ok());
+    key_there && tweak.custom.is_none_or(|c| (c.present)())
 }
 
 #[derive(Serialize, Clone)]
@@ -448,72 +205,109 @@ pub struct TweakState {
     sign_out: bool,
 }
 
-fn open(write: &Write) -> Option<RegKey> {
-    write.hive.key().open_subkey_with_flags(write.path, KEY_READ | KEY_WOW64_64KEY).ok()
+fn open(base: &RegKey, path: &str) -> std::io::Result<RegKey> {
+    base.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY)
+}
+
+fn not_found(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::NotFound
 }
 
 fn read_flags(key: Option<&RegKey>, name: &str, default: u32) -> u32 {
     key.and_then(|k| k.get_value::<String, _>(name).ok()).and_then(|v| v.trim().parse().ok()).unwrap_or(default)
 }
 
-fn is_applied(write: &Write) -> bool {
-    let key = open(write);
+/// Whether `write` is in place under `base`, the hive it belongs in or a
+/// loaded copy of one.
+pub(super) fn is_applied_in(base: &RegKey, write: &Write) -> bool {
+    let key = open(base, write.path);
     match write.value {
-        Value::Dword(v) => key.is_some_and(|k| k.get_value::<u32, _>(write.name).is_ok_and(|cur| cur == v)),
-        Value::Str(v) => key.is_some_and(|k| k.get_value::<String, _>(write.name).is_ok_and(|cur| cur == v)),
-        Value::Flags { off, default } => read_flags(key.as_ref(), write.name, default) & off == 0,
+        Value::Dword(v) => key.is_ok_and(|k| k.get_value::<u32, _>(write.name).is_ok_and(|cur| cur == v)),
+        Value::Str(v) | Value::ExpandStr(v) => key.is_ok_and(|k| k.get_value::<String, _>(write.name).is_ok_and(|cur| cur == v)),
+        Value::Flags { off, default } => read_flags(key.as_ref().ok(), write.name, default) & off == 0,
+        Value::Missing => match key {
+            Ok(k) => k.get_raw_value(write.name).is_err_and(|e| not_found(&e)),
+            Err(e) => not_found(&e),
+        },
+        Value::NoKey => key.is_err_and(|e| not_found(&e)),
     }
 }
 
-fn set(key: &RegKey, name: &str, value: Value) -> std::io::Result<()> {
+fn is_applied(write: &Write) -> bool {
+    is_applied_in(&write.hive.key(), write)
+}
+
+fn expand_sz(text: &str) -> RegValue<'static> {
+    let bytes = std::ffi::OsStr::new(text).encode_wide().chain(Some(0)).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    RegValue { bytes: bytes.into(), vtype: REG_EXPAND_SZ }
+}
+
+fn delete_value(base: &RegKey, path: &str, name: &str) -> std::io::Result<()> {
+    match base.open_subkey_with_flags(path, KEY_ALL_ACCESS | KEY_WOW64_64KEY).and_then(|k| k.delete_value(name)) {
+        Err(e) if !not_found(&e) => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn delete_key(base: &RegKey, path: &str) -> std::io::Result<()> {
+    match base.delete_subkey_all(path) {
+        Err(e) if !not_found(&e) => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn create(base: &RegKey, path: &str) -> std::io::Result<RegKey> {
+    Ok(base.create_subkey_with_flags(path, KEY_ALL_ACCESS | KEY_WOW64_64KEY)?.0)
+}
+
+fn set(base: &RegKey, write: &Write, value: Value) -> std::io::Result<()> {
     match value {
-        Value::Dword(v) => key.set_value(name, &v),
-        Value::Str(v) => key.set_value(name, &v.to_string()),
-        Value::Flags { off, default } => key.set_value(name, &(read_flags(Some(key), name, default) & !off).to_string()),
+        Value::Dword(v) => create(base, write.path)?.set_value(write.name, &v),
+        Value::Str(v) => create(base, write.path)?.set_value(write.name, &v.to_string()),
+        Value::ExpandStr(v) => create(base, write.path)?.set_raw_value(write.name, &expand_sz(v)),
+        Value::Flags { off, default } => {
+            let key = create(base, write.path)?;
+            key.set_value(write.name, &(read_flags(Some(&key), write.name, default) & !off).to_string())
+        }
+        Value::Missing => delete_value(base, write.path, write.name),
+        Value::NoKey => delete_key(base, write.path),
     }
 }
 
-fn create(write: &Write) -> std::io::Result<RegKey> {
-    Ok(write.hive.key().create_subkey_with_flags(write.path, winreg::enums::KEY_ALL_ACCESS | KEY_WOW64_64KEY)?.0)
-}
-
-fn apply(write: &Write) -> anyhow::Result<()> {
-    set(&create(write)?, write.name, write.value)?;
+pub(super) fn apply_in(base: &RegKey, write: &Write) -> anyhow::Result<()> {
+    set(base, write, write.value)?;
     Ok(())
 }
 
-fn revert(write: &Write) -> anyhow::Result<()> {
-    let hive = write.hive.key();
+pub(super) fn revert_in(base: &RegKey, write: &Write) -> anyhow::Result<()> {
     match write.revert {
-        Revert::Set(value) => set(&create(write)?, write.name, value)?,
-        Revert::DeleteValue => {
-            if let Ok(key) = hive.open_subkey_with_flags(write.path, winreg::enums::KEY_ALL_ACCESS | KEY_WOW64_64KEY) {
-                match key.delete_value(write.name) {
-                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                    _ => {}
-                }
-            }
-        }
-        Revert::DeleteKey(path) => match hive.delete_subkey_all(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        },
+        Revert::Set(value) => set(base, write, value)?,
+        Revert::DeleteValue => delete_value(base, write.path, write.name)?,
+        Revert::DeleteKey(path) => delete_key(base, path)?,
         Revert::RestoreFlags => {
             if let Value::Flags { off, default } = write.value {
-                let key = create(write)?;
+                let key = create(base, write.path)?;
                 key.set_value(write.name, &(read_flags(Some(&key), write.name, default) | off).to_string())?;
             }
         }
+        Revert::Keep => {}
     }
     Ok(())
 }
 
-fn is_tweak_applied(tweak: &Tweak) -> bool {
-    tweak.writes.iter().all(is_applied)
+pub(super) fn is_tweak_applied(tweak: &Tweak) -> bool {
+    match tweak.custom {
+        Some(c) => (c.applied)(),
+        None => tweak.writes.iter().all(is_applied),
+    }
+}
+
+fn requires_admin(tweak: &Tweak) -> bool {
+    tweak.writes.iter().any(|w| w.hive != Hive::User)
 }
 
 fn state(tweak: &Tweak, elevated: bool) -> TweakState {
-    let requires_admin = tweak.writes.iter().any(|w| matches!(w.hive, Hive::Machine));
+    let requires_admin = requires_admin(tweak);
     TweakState {
         id: tweak.id,
         name: tweak.name,
@@ -527,24 +321,30 @@ fn state(tweak: &Tweak, elevated: bool) -> TweakState {
     }
 }
 
-/// The tweaks this version of Windows has.
-fn available() -> impl Iterator<Item = &'static Tweak> {
+/// The tweaks this PC has: the right version of Windows, and whatever else
+/// each one needs.
+pub(super) fn available() -> impl Iterator<Item = &'static Tweak> {
     let build = os_build();
-    TWEAKS.iter().filter(move |t| supported(t, build))
+    TWEAKS.iter().filter(move |t| supported(t, build) && present(t))
 }
 
 #[tauri::command]
-pub fn list_tweaks() -> Vec<TweakState> {
-    let elevated = is_elevated();
-    available().map(|t| state(t, elevated)).collect()
+pub async fn list_tweaks() -> CmdResult<Vec<TweakState>> {
+    let list = tauri::async_runtime::spawn_blocking(|| {
+        let elevated = is_elevated();
+        available().map(|t| state(t, elevated)).collect()
+    })
+    .await?;
+    Ok(list)
 }
 
-/// Whether `id` names a tweak this version of Windows has.
+/// Whether `id` names a tweak this PC has. Checks only that tweak, since
+/// some take a few registry reads to tell.
 pub fn exists(id: &str) -> bool {
-    available().any(|t| t.id == id)
+    TWEAKS.iter().find(|t| t.id == id).is_some_and(|t| supported(t, os_build()) && present(t))
 }
 
-/// Every tweak's ID, whichever version of Windows has it.
+/// Every tweak's ID, whichever PC has it.
 #[cfg(test)]
 pub fn known_ids() -> Vec<&'static str> {
     TWEAKS.iter().map(|t| t.id).collect()
@@ -559,28 +359,19 @@ fn was_denied(e: &anyhow::Error) -> bool {
     e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
 }
 
-/// Windows reads the mouse settings when the user signs in. This hands it
-/// the ones just saved, so they apply now.
-fn apply_mouse_now() {
-    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(MOUSE) else { return };
-    let read = |name: &str, default: i32| key.get_value::<String, _>(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default);
-    let mut params = [read("MouseThreshold1", 6), read("MouseThreshold2", 10), read("MouseSpeed", 1)];
-    unsafe {
-        let _ = SystemParametersInfoW(SPI_SETMOUSE, 0, Some(params.as_mut_ptr().cast()), SPIF_SENDCHANGE);
-    }
-}
-
 pub fn change(id: &str, enabled: bool) -> anyhow::Result<()> {
     let tweak = TWEAKS.iter().find(|t| t.id == id).context("Unknown tweak")?;
     crate::error::ensure!(supported(tweak, os_build()), "This setting isn't in your version of Windows.");
-    for write in tweak.writes {
-        let result = if enabled { apply(write) } else { revert(write) };
-        result.map_err(|e| if was_denied(&e) { crate::system::refusal() } else { e })?;
-    }
+    crate::error::ensure!(present(tweak), "This setting doesn't apply to this PC.");
+    let result = match tweak.custom {
+        Some(c) => (c.set)(enabled),
+        None => tweak.writes.iter().try_for_each(|w| if enabled { apply_in(&w.hive.key(), w) } else { revert_in(&w.hive.key(), w) }),
+    };
+    result.map_err(|e| if was_denied(&e) { crate::system::refusal() } else { e })?;
     // A policy or Windows' own protection can quietly put a value back.
     crate::error::ensure!(!enabled || is_tweak_applied(tweak), "Windows didn't keep this change. A policy on this PC may be setting it.");
-    if tweak.id == "mouse-acceleration" {
-        apply_mouse_now();
+    if let Some(after) = tweak.after {
+        after();
     }
     let _ = remembered::update(|r| {
         if enabled && watched(tweak) {
@@ -593,8 +384,8 @@ pub fn change(id: &str, enabled: bool) -> anyhow::Result<()> {
 }
 
 #[tauri::command]
-pub fn set_tweak(id: String, enabled: bool) -> CmdResult<()> {
-    change(&id, enabled)?;
+pub async fn set_tweak(id: String, enabled: bool) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || change(&id, enabled)).await??;
     Ok(())
 }
 
@@ -637,42 +428,48 @@ pub async fn restart_explorer() -> CmdResult<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn watches_what_windows_turns_back_on() {
-        let tweak = |id: &str| TWEAKS.iter().find(|t| t.id == id).unwrap();
-        assert!(watched(tweak("tips")) && watched(tweak("telemetry")) && watched(tweak("classic-context-menu")));
-        assert!(!watched(tweak("hidden-files")) && !watched(tweak("taskbar-left")) && !watched(tweak("mouse-acceleration")));
+    fn find(id: &str) -> &'static Tweak {
+        TWEAKS.iter().find(|t| t.id == id).unwrap_or_else(|| panic!("no tweak {id}"))
+    }
+
+    fn test_key(label: &str) -> String {
+        format!(r"Software\Reclaim test {label} {}", std::process::id())
+    }
+
+    fn leak(s: String) -> &'static str {
+        Box::leak(s.into_boxed_str())
     }
 
     #[test]
-    fn categories_are_ones_the_ui_shows() {
-        for t in TWEAKS {
-            assert!(["privacy", "start", "taskbar", "explorer", "gaming", "system"].contains(&t.category), "{}", t.id);
+    fn watches_what_windows_turns_back_on() {
+        for id in ["tips", "telemetry", "classic-context-menu", "copilot", "edge-ads", "onedrive-ads", "driver-updates"] {
+            assert!(watched(find(id)), "{id}");
+        }
+        for id in ["hidden-files", "taskbar-left", "mouse-acceleration", "dark-mode", "snap-layouts"] {
+            assert!(!watched(find(id)), "{id}");
         }
     }
 
     #[test]
-    fn flag_tweaks_clear_and_restore_only_their_bit() {
-        let key_path = format!(r"Software\Reclaim test flags {}", std::process::id());
-        let write = Write {
-            hive: User,
-            path: Box::leak(key_path.clone().into_boxed_str()),
-            name: "Flags",
-            value: Flags { off: 0x4, default: 510 },
-            revert: Revert::RestoreFlags,
-        };
-        // Missing means the default, which has the bit set.
-        assert!(!is_applied(&write));
-        apply(&write).unwrap();
-        assert!(is_applied(&write));
-        let saved = |w: &Write| open(w).unwrap().get_value::<String, _>("Flags").unwrap();
-        assert_eq!(saved(&write), "506");
-        // Someone who turned other options off keeps them that way.
-        create(&write).unwrap().set_value("Flags", &"2".to_string()).unwrap();
-        assert!(is_applied(&write));
-        revert(&write).unwrap();
-        assert_eq!(saved(&write), "6");
-        let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&key_path);
+    fn categories_are_ones_the_ui_shows() {
+        // The groups in WindowsSettings.tsx.
+        const CATEGORIES: &[&str] = &[
+            "privacy",
+            "start",
+            "ai",
+            "edge",
+            "onedrive",
+            "updates",
+            "taskbar",
+            "explorer",
+            "multitasking",
+            "appearance",
+            "gaming",
+            "system",
+        ];
+        for t in TWEAKS {
+            assert!(CATEGORIES.contains(&t.category), "{}", t.id);
+        }
     }
 
     #[test]
@@ -681,5 +478,91 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), TWEAKS.len());
+    }
+
+    #[test]
+    fn every_tweak_changes_something() {
+        for t in TWEAKS {
+            assert_eq!(t.custom.is_some(), t.writes.is_empty(), "{} needs either writes or a custom setter", t.id);
+        }
+    }
+
+    /// Two tweaks writing the same value would undo each other's revert.
+    /// The search box's modes are the one deliberate exception: both are
+    /// choices for the same setting.
+    #[test]
+    fn tweaks_do_not_share_values() {
+        let mut seen = std::collections::HashMap::new();
+        for t in TWEAKS {
+            for w in t.writes {
+                let key = (w.hive, w.path.to_lowercase(), w.name.to_lowercase());
+                if let Some(other) = seen.insert(key, t.id) {
+                    let pair = [other, t.id];
+                    assert!(
+                        pair.contains(&"taskbar-search") && pair.contains(&"taskbar-search-icon"),
+                        "{other} and {} share {}",
+                        t.id,
+                        w.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flag_tweaks_clear_and_restore_only_their_bit() {
+        let key_path = test_key("flags");
+        let write = w(Hive::User, leak(key_path.clone()), "Flags", Value::Flags { off: 0x4, default: 510 }, Revert::RestoreFlags);
+        // Missing means the default, which has the bit set.
+        assert!(!is_applied(&write));
+        apply_in(&write.hive.key(), &write).unwrap();
+        assert!(is_applied(&write));
+        let saved = |w: &Write| open(&w.hive.key(), w.path).unwrap().get_value::<String, _>("Flags").unwrap();
+        assert_eq!(saved(&write), "506");
+        // Someone who turned other options off keeps them that way.
+        create(&write.hive.key(), write.path).unwrap().set_value("Flags", &"2".to_string()).unwrap();
+        assert!(is_applied(&write));
+        revert_in(&write.hive.key(), &write).unwrap();
+        assert_eq!(saved(&write), "6");
+        let _ = RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(&key_path);
+    }
+
+    #[test]
+    fn missing_and_absent_key_writes_delete_and_restore() {
+        let root = test_key("absent");
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let base = hkcu.create_subkey(&root).unwrap().0;
+        base.set_value("Gone", &1u32).unwrap();
+        let child = leak(format!(r"{root}\Child"));
+
+        let value = w(Hive::User, leak(root.clone()), "Gone", Value::Missing, Revert::Set(Value::Dword(1)));
+        assert!(!is_applied(&value));
+        apply_in(&hkcu, &value).unwrap();
+        assert!(is_applied(&value));
+        revert_in(&hkcu, &value).unwrap();
+        assert_eq!(base.get_value::<u32, _>("Gone").unwrap(), 1);
+
+        hkcu.create_subkey(child).unwrap();
+        let key = w(Hive::User, child, "", Value::NoKey, Revert::Set(Value::Str("Removable Drives")));
+        assert!(!is_applied(&key));
+        apply_in(&hkcu, &key).unwrap();
+        assert!(is_applied(&key));
+        // Deleting what's already gone is fine.
+        apply_in(&hkcu, &key).unwrap();
+        revert_in(&hkcu, &key).unwrap();
+        assert_eq!(open(&hkcu, child).unwrap().get_value::<String, _>("").unwrap(), "Removable Drives");
+        let _ = hkcu.delete_subkey_all(&root);
+    }
+
+    #[test]
+    fn expand_strings_are_saved_as_expandable() {
+        let root = test_key("expand");
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let write = w(Hive::User, leak(root.clone()), "", Value::ExpandStr(r"%SystemRoot%\System32\systray.exe"), Revert::DeleteValue);
+        apply_in(&hkcu, &write).unwrap();
+        assert!(is_applied(&write));
+        let raw = open(&hkcu, &root).unwrap().get_raw_value("").unwrap();
+        assert_eq!(raw.vtype, REG_EXPAND_SZ);
+        let _ = hkcu.delete_subkey_all(&root);
     }
 }

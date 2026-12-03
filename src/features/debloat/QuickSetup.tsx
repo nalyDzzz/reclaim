@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Download, EyeOff, Feather, Gamepad2, Upload } from "lucide-react";
+import { BotOff, Check, Download, EyeOff, Feather, Gamepad2, Upload } from "lucide-react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type AppxApp, type Preset, type Tweak } from "../../lib/api";
 import { plural } from "../../lib/format";
@@ -7,12 +7,14 @@ import { useApp } from "../../state/app";
 import { useDebloat } from "../../state/debloat";
 import { Button, Spinner } from "../../components/ui";
 import { buildPlan, planSize, type Plan } from "./plan";
+import { NewAccounts } from "./NewAccounts";
 import { PlanDialog } from "./PlanDialog";
 
 const ICONS: Record<string, React.ReactNode> = {
   essentials: <Feather />,
   privacy: <EyeOff />,
   gaming: <Gamepad2 />,
+  ai: <BotOff />,
 };
 
 const SETUP_FILTER = [{ name: "Reclaim setup", extensions: ["json"] }];
@@ -50,7 +52,12 @@ export function QuickSetup() {
     return presets.map((p) => ({
       preset: p,
       plan: buildPlan(
-        { title: `Apply ${p.name}?`, intro: p.description, tweakIds: p.tweaks, app: (a) => p.removeApps && a.recommended },
+        {
+          title: `Apply ${p.name}?`,
+          intro: p.description,
+          tweakIds: p.tweaks,
+          app: (a) => (p.removeApps && a.recommended) || p.apps.includes(a.name),
+        },
         tweaks,
         apps,
         elevated,
@@ -135,8 +142,10 @@ export function QuickSetup() {
                     </span>
                   ) : (
                     <>
-                      <span className="num text-ink">{changes}</span> {changes === 1 ? "change" : "changes"}
-                      {skipped > 0 && <> · {skipped} need admin</>}
+                      <span className="block">
+                        <span className="num text-ink">{changes}</span> {changes === 1 ? "change" : "changes"}
+                      </span>
+                      {skipped > 0 && <span className="block">{skipped} need admin</span>}
                     </>
                   )}
                 </span>
@@ -169,6 +178,8 @@ export function QuickSetup() {
           </Button>
         </div>
       </section>
+
+      <NewAccounts />
 
       {plan && <PlanDialog plan={plan} onClose={() => setPlan(null)} />}
     </div>
