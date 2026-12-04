@@ -16,6 +16,8 @@ pub enum Kind {
     UpdateCleanup,
     /// hiberfil.sys, freed by turning hibernation off.
     Hibernation,
+    /// Space Windows holds back for updates, freed by turning it off.
+    ReservedStorage,
     /// System Restore points older than the newest.
     RestorePoints,
 }
@@ -165,6 +167,21 @@ pub const TARGETS: &[Target] = &[
         kind: Kind::Hibernation,
         gives_up: Some(
             "You can't hibernate the PC, and Fast Startup turns off with it, so starting up from Shut down takes a little longer. You can turn hibernation back on here.",
+        ),
+    },
+    Target {
+        id: "reserved-storage",
+        name: "Reserved storage",
+        category: "large",
+        description: "Space Windows holds back so updates, apps, and temporary files always have room. Windows' own DISM turns it off and gives the space back.",
+        patterns: &[],
+        requires_admin: true,
+        default_selected: false,
+        min_age_hours: 0,
+        processes: &[],
+        kind: Kind::ReservedStorage,
+        gives_up: Some(
+            "When the drive is nearly full, updates may fail to install until you free up some space. You can turn reserved storage back on here.",
         ),
     },
     Target {

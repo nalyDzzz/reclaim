@@ -3,6 +3,7 @@
 mod handlers;
 mod hibernation;
 mod previous_windows;
+mod reserved_storage;
 mod restore_points;
 mod targets;
 
@@ -403,6 +404,7 @@ fn analyze_target(t: &Target, elevated: bool, fresh: bool, running: &HashSet<Str
         }
         Kind::PreviousWindows => previous_windows::analyze(&mut report, elevated, fresh),
         Kind::Hibernation => hibernation::analyze(&mut report),
+        Kind::ReservedStorage => reserved_storage::analyze(&mut report, elevated),
         Kind::RestorePoints => restore_points::analyze(&mut report, elevated),
         Kind::UpdateCleanup => {
             // The component store is always there. Only an administrator
@@ -481,6 +483,14 @@ fn clean_target(t: &Target, elevated: bool, on_step: &Channel<CleanStep>) -> Cle
                 Err(e) => report.error = Some(format!("{e:#}")),
             }
         }
+        Kind::ReservedStorage => {
+            let root = system_root();
+            let before = free_space(&root);
+            match reserved_storage::set(false) {
+                Ok(()) => report.freed_bytes = free_space(&root).saturating_sub(before),
+                Err(e) => report.error = Some(format!("{e:#}")),
+            }
+        }
         Kind::PreviousWindows => {
             run_handler(t, elevated, on_step, &mut report);
             if report.error.is_none() && !previous_windows::folders().is_empty() {
@@ -492,14 +502,23 @@ fn clean_target(t: &Target, elevated: bool, on_step: &Channel<CleanStep>) -> Cle
 }
 
 /// Puts back what an earlier cleanup turned off, for the targets whose
-/// report offers it, and says what changed. Only hibernation can be, so far.
+/// report offers it, and says what changed.
 #[tauri::command]
 pub async fn undo_cleanup(id: String) -> CmdResult<&'static str> {
     crate::error::ensure!(is_elevated(), "Needs administrator rights. Restart Reclaim as administrator to change this.");
     let kind = TARGETS.iter().find(|t| t.id == id).map(|t| t.kind);
-    crate::error::ensure!(kind == Some(Kind::Hibernation), "This cleanup can't be undone.");
-    tauri::async_runtime::spawn_blocking(|| hibernation::set(true)).await??;
-    Ok("Hibernation is on again")
+    let done = match kind {
+        Some(Kind::Hibernation) => {
+            tauri::async_runtime::spawn_blocking(|| hibernation::set(true)).await??;
+            "Hibernation is on again"
+        }
+        Some(Kind::ReservedStorage) => {
+            tauri::async_runtime::spawn_blocking(|| reserved_storage::set(true)).await??;
+            "Reserved storage is on again"
+        }
+        _ => return Err(anyhow::anyhow!("This cleanup can't be undone.").into()),
+    };
+    Ok(done)
 }
 
 /// Has the target's Windows Disk Cleanup handler free its space, passing on

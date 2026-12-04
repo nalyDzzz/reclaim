@@ -2,8 +2,6 @@
 //! own DISM turns them on and off, and finishes after a restart.
 
 use std::collections::HashMap;
-use std::os::windows::process::CommandExt;
-use std::process::Command;
 
 use anyhow::Context;
 use serde::Serialize;
@@ -116,31 +114,18 @@ pub struct FeatureChange {
 /// DISM's exit code for "done, but restart to finish".
 const RESTART_NEEDED: i32 = 3010;
 
-/// DISM prints the reason for a failure near the end, after "Error:".
-fn dism_error(output: &str) -> String {
-    let lines: Vec<&str> = output.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let reason =
-        lines.iter().position(|l| l.starts_with("Error:")).map(|i| lines[i + 1..].iter().take(2).copied().collect::<Vec<_>>().join(" "));
-    reason.filter(|r| !r.is_empty()).unwrap_or_else(|| "Windows couldn't change this feature.".to_string())
-}
-
 fn dism(action: &str, name: &str) -> anyhow::Result<bool> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut args =
-        vec!["/Online".to_string(), "/English".to_string(), format!("/{action}"), format!("/FeatureName:{name}"), "/NoRestart".to_string()];
-    if action == "Enable-Feature" {
+    let (action, name) = (format!("/{action}"), format!("/FeatureName:{name}"));
+    let mut args = vec![action.as_str(), name.as_str(), "/NoRestart"];
+    if action == "/Enable-Feature" {
         // Turns on the parts it depends on too.
-        args.push("/All".to_string());
+        args.push("/All");
     }
-    let out = Command::new(crate::paths::system32("dism.exe"))
-        .args(&args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .context("Couldn't start DISM")?;
-    match out.status.code() {
+    let out = crate::dism::run(&args)?;
+    match out.code {
         Some(0) => Ok(false),
         Some(RESTART_NEEDED) => Ok(true),
-        _ => anyhow::bail!("{}", dism_error(&String::from_utf8_lossy(&out.stdout))),
+        _ => anyhow::bail!("{}", crate::dism::error(&out.text).unwrap_or_else(|| "Windows couldn't change this feature.".into())),
     }
 }
 
@@ -175,12 +160,5 @@ mod tests {
         assert_eq!(ids, ["wsl", "netfx3"]);
         // WSL needs both parts on to count as on.
         assert!(!list[0].enabled && list[1].enabled);
-    }
-
-    #[test]
-    fn finds_dism_failure_reasons() {
-        let out = "Deployment Image Servicing and Management tool\r\nVersion: 10.0\r\n\r\nError: 0x800f081f\r\n\r\nThe source files could not be found.\r\nUse the \"Source\" option.\r\n\r\nThe DISM log file can be found at C:\\Windows\\Logs\\DISM\\dism.log\r\n";
-        assert_eq!(dism_error(out), "The source files could not be found. Use the \"Source\" option.");
-        assert_eq!(dism_error("nothing useful"), "Windows couldn't change this feature.");
     }
 }

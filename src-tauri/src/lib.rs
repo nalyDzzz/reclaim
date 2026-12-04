@@ -1,5 +1,6 @@
 mod cleaner;
 mod debloat;
+mod dism;
 mod error;
 mod launch;
 mod paths;
