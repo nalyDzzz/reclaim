@@ -15,13 +15,18 @@ const ESSENTIALS: &[&str] = &[
     "lock-screen-ads",
     "settings-suggestions",
     "spotlight-icon",
+    "account-notifications",
     "bing-search",
+    "search-highlights",
     "advertising-id",
     "tailored-experiences",
     "feedback",
     "onedrive-ads",
     "edge-ads",
     "edge-nags",
+    "edge-desktop-shortcut",
+    // Windows 10's taskbar news feed.
+    "news-and-interests",
 ];
 
 struct Definition {
@@ -45,11 +50,13 @@ const PRESETS: &[Definition] = &[
     Definition {
         id: "privacy",
         name: "Privacy",
-        description: "Essentials, plus the least diagnostic data your edition of Windows allows, and no activity history, app tracking, online speech recognition, Recall, or Click to Do. Edge sends less, and updates aren't shared with other PCs.",
+        description: "Essentials, plus the least diagnostic data your edition of Windows allows, and no activity history, app tracking, learning from your typing, online speech recognition, Recall, or Click to Do. Edge and websites learn less about you, and updates aren't shared with other PCs.",
         extra: &[
             "telemetry",
             "activity-history",
             "app-launch-tracking",
+            "inking-typing",
+            "language-list",
             "online-speech",
             "recall",
             "click-to-do",

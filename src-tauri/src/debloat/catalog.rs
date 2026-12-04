@@ -14,10 +14,18 @@ const CDM: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryMan
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\Search";
+const SEARCH_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings";
+const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
+const INPUT: &str = r"Software\Microsoft\InputPersonalization";
+const EXPLORER_POLICY: &str = r"Software\Policies\Microsoft\Windows\Explorer";
+const LOCATION_CONSENT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location";
 const EDGE: &str = r"SOFTWARE\Policies\Microsoft\Edge";
+const EDGE_UPDATE: &str = r"SOFTWARE\Policies\Microsoft\EdgeUpdate";
 const WINDOWS_AI: &str = r"Software\Policies\Microsoft\Windows\WindowsAI";
 const PAINT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint";
 const AI_SERVICE: &str = r"SYSTEM\CurrentControlSet\Services\WSAIFabricSvc";
+/// Windows 10 21H2.
+const WINDOWS_10_21H2: u32 = 19044;
 /// Windows 11's first release; builds before it are Windows 10.
 const WINDOWS_11: u32 = 22000;
 /// Windows 11 22H2.
@@ -48,6 +56,11 @@ const fn edge(name: &'static str, value: u32) -> Write {
     w(Machine, EDGE, name, Dword(value), DeleteValue)
 }
 
+/// One of Windows' own settings that a tweak only reads, for `partly_by`.
+const fn seen(hive: Hive, path: &'static str, name: &'static str, value: Value) -> Write {
+    w(hive, path, name, value, Keep)
+}
+
 /// What a Game Bar link opens instead: a program that does nothing, so a
 /// game asking for Game Bar opens neither it nor a prompt to get it from
 /// the Store.
@@ -75,7 +88,9 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "Sets diagnostic data to the minimum your edition of Windows allows.",
         "privacy",
         &[w(Machine, r"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", Dword(0), DeleteValue)],
-    ),
+    )
+    // Settings' "Send optional diagnostic data" turned off.
+    .partly_by(&[seen(Machine, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection", "AllowTelemetry", Dword(1))]),
     tweak(
         "activity-history",
         "Turn off activity history",
@@ -97,15 +112,15 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "privacy",
         &[
             w(User, r"Software\Microsoft\Siuf\Rules", "NumberOfSIUFInPeriod", Dword(0), DeleteValue),
-            w(User, r"Software\Microsoft\Siuf\Rules", "PeriodInNanoSeconds", Missing, Keep),
+            w(User, r"Software\Microsoft\Siuf\Rules", "PeriodInNanoSeconds", Missing, Keep).optional(),
         ],
     ),
     tweak(
         "online-speech",
         "Turn off online speech recognition",
-        "Stops sending what you say to Microsoft's online speech service, which voice typing and dictation use.",
+        "Stops sending what you say to Microsoft's online speech service, which voice typing and dictation use. Windows has it off unless you turned it on.",
         "privacy",
-        &[w(User, r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", Dword(0), DeleteValue)],
+        &[w(User, r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted", Dword(0), Set(Dword(1))).or_missing()],
     ),
     tweak(
         "location",
@@ -113,7 +128,9 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "Turns off location for Windows and every app. Maps, weather, and setting the time zone automatically can't tell where you are, and Settings can't turn it back on while this is on.",
         "privacy",
         &[w(Machine, r"SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors", "DisableLocation", Dword(1), DeleteValue)],
-    ),
+    )
+    // Settings' location switches, for the whole PC and for apps.
+    .partly_by(&[seen(Machine, LOCATION_CONSENT, "Value", Str("Deny")), seen(User, LOCATION_CONSENT, "Value", Str("Deny"))]),
     tweak(
         "find-my-device",
         "Turn off Find My Device",
@@ -127,6 +144,45 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "Store apps only run while they're open, which saves battery and memory. They can't show notifications while closed. Desktop programs aren't affected.",
         "privacy",
         &[w(Machine, r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "LetAppsRunInBackground", Dword(2), DeleteValue)],
+    )
+    // Windows 10's switch for every app at once.
+    .partly_by(&[seen(User, r"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", "GlobalUserDisabled", Dword(1))]),
+    tweak(
+        "language-list",
+        "Don't share your language list with websites",
+        "Websites can no longer read the languages you've added to Windows to decide what to show you.",
+        "privacy",
+        &[w(User, r"Control Panel\International\User Profile", "HttpAcceptLanguageOptOut", Dword(1), DeleteValue)],
+    ),
+    tweak(
+        "inking-typing",
+        "Turn off inking and typing personalization",
+        "Windows stops learning words from what you type and write by hand, which it uses for suggestions and handwriting recognition.",
+        "privacy",
+        &[
+            w(User, INPUT, "RestrictImplicitInkCollection", Dword(1), Set(Dword(0))),
+            w(User, INPUT, "RestrictImplicitTextCollection", Dword(1), Set(Dword(0))),
+            w(User, r"Software\Microsoft\Personalization\Settings", "AcceptedPrivacyPolicy", Dword(0), Set(Dword(1))),
+            // Names from your contacts. Settings' own switch leaves it.
+            w(User, r"Software\Microsoft\InputPersonalization\TrainedDataStore", "HarvestContacts", Dword(0), Set(Dword(1))).optional(),
+        ],
+    ),
+    tweak(
+        "search-history",
+        "Don't keep search history on this PC",
+        "Search stops suggesting what you searched for before on this PC.",
+        "privacy",
+        &[w(User, SEARCH_SETTINGS, "IsDeviceSearchHistoryEnabled", Dword(0), Set(Dword(1)))],
+    ),
+    tweak(
+        "cloud-search",
+        "Keep OneDrive and Outlook out of search",
+        "Search stops showing results from your Microsoft account or work account, like OneDrive files and Outlook email.",
+        "privacy",
+        &[
+            w(User, SEARCH_SETTINGS, "IsMSACloudSearchEnabled", Dword(0), DeleteValue),
+            w(User, SEARCH_SETTINGS, "IsAADCloudSearchEnabled", Dword(0), DeleteValue),
+        ],
     ),
     // Ads, suggestions, and search
     tweak(
@@ -135,11 +191,32 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "Removes Bing web results from the Start menu search box.",
         "start",
         &[
-            w(User, r"Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions", Dword(1), DeleteValue),
+            w(User, EXPLORER_POLICY, "DisableSearchBoxSuggestions", Dword(1), DeleteValue),
             w(User, SEARCH, "BingSearchEnabled", Dword(0), DeleteValue),
         ],
     )
-    .explorer(),
+    .explorer()
+    // The same policy for every account.
+    .partly_by(&[seen(Machine, EXPLORER_POLICY, "DisableSearchBoxSuggestions", Dword(1))]),
+    tweak(
+        "search-highlights",
+        "Turn off search highlights",
+        "Removes trending searches, holiday artwork, and promotions from the search box and the search window.",
+        "start",
+        &[w(User, SEARCH_SETTINGS, "IsDynamicSearchBoxEnabled", Dword(0), Set(Dword(1)))],
+    )
+    .explorer()
+    .since(WINDOWS_10_21H2)
+    .partly_by(&[seen(Machine, r"SOFTWARE\Policies\Microsoft\Windows\Windows Search", "EnableDynamicContentInWSB", Dword(0))]),
+    tweak(
+        "account-notifications",
+        "Turn off account notifications in Start",
+        "Removes Microsoft account reminders from Start, like prompts to back up your PC or finish setting up your account.",
+        "start",
+        &[w(User, ADVANCED, "Start_AccountNotifications", Dword(0), DeleteValue)],
+    )
+    .explorer()
+    .since(WINDOWS_11_22H2),
     tweak(
         "start-recommendations",
         "Hide promoted apps in Start",
@@ -169,7 +246,9 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "When you plug in a mouse, keyboard, or headset, Windows no longer downloads its maker's app on its own.",
         "start",
         &[w(Machine, r"SOFTWARE\Policies\Microsoft\Windows\Device Metadata", "PreventDeviceMetadataFromNetwork", Dword(1), DeleteValue)],
-    ),
+    )
+    // Device Installation Settings, in System's advanced settings.
+    .partly_by(&[seen(Machine, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Device Metadata", "PreventDeviceMetadataFromNetwork", Dword(1))]),
     tweak(
         "tips",
         "Turn off tips and suggestions",
@@ -238,14 +317,16 @@ pub(super) const TWEAKS: &[Tweak] = &[
             w(User, r"Software\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot", Dword(1), DeleteValue),
         ],
     )
-    .explorer(),
+    .explorer()
+    .partly_by(&[seen(Machine, r"SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot", Dword(1))]),
     tweak(
         "recall",
         "Turn off Recall snapshots",
         "Stops Windows from saving snapshots of your screen on Copilot+ PCs.",
         "ai",
         &[w(User, WINDOWS_AI, "DisableAIDataAnalysis", Dword(1), DeleteValue)],
-    ),
+    )
+    .partly_by(&[seen(Machine, WINDOWS_AI, "DisableAIDataAnalysis", Dword(1))]),
     tweak(
         "click-to-do",
         "Turn off Click to Do",
@@ -253,7 +334,8 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "ai",
         &[w(User, WINDOWS_AI, "DisableClickToDo", Dword(1), DeleteValue)],
     )
-    .since(WINDOWS_11_24H2),
+    .since(WINDOWS_11_24H2)
+    .partly_by(&[seen(Machine, WINDOWS_AI, "DisableClickToDo", Dword(1))]),
     tweak(
         "ai-service",
         "Don't start the AI service with Windows",
@@ -346,6 +428,17 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "edge",
         &[edge("StartupBoostEnabled", 0), edge("BackgroundModeEnabled", 0)],
     ),
+    tweak(
+        "edge-desktop-shortcut",
+        "Stop Edge putting its shortcut on the desktop",
+        "Edge stops adding its shortcut to everyone's desktop when it installs or updates, and removes the one it added at its next update. Shortcuts you made yourself stay.",
+        "edge",
+        &[
+            w(Machine, EDGE_UPDATE, "CreateDesktopShortcutDefault", Dword(0), DeleteValue),
+            // 1 is only the shortcut Edge made; 2 would delete people's own.
+            w(Machine, EDGE_UPDATE, "RemoveDesktopShortcutDefault", Dword(1), DeleteValue),
+        ],
+    ),
     // OneDrive
     custom(
         "onedrive-hide",
@@ -392,9 +485,9 @@ pub(super) const TWEAKS: &[Tweak] = &[
     tweak(
         "updates-asap",
         "Don't get updates as soon as they're out",
-        "Waits for new features to reach everyone instead of getting them first. Security updates still arrive right away.",
+        "Waits for new features to reach everyone instead of getting them first. Windows works this way unless you turned on getting them first. Security updates still arrive right away.",
         "updates",
-        &[w(Machine, r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", "IsContinuousInnovationOptedIn", Dword(0), DeleteValue)],
+        &[w(Machine, r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", "IsContinuousInnovationOptedIn", Dword(0), Set(Dword(1))).or_missing()],
     )
     .since(WINDOWS_11_22H2),
     tweak(
@@ -404,14 +497,15 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "updates",
         // The Network Service account's settings, where Windows' own switch saves it.
         &[w(Users, r"S-1-5-20\Software\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Settings", "DownloadMode", Dword(0), DeleteValue)],
-    ),
+    )
+    .partly_by(&[seen(Machine, r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", Dword(0))]),
     // Start and taskbar
     tweak(
         "start-recommended",
         "Hide the Recommended section in Start",
         "Removes recent files and suggestions from Start, leaving more room for pinned apps.",
         "taskbar",
-        &[w(User, r"Software\Policies\Microsoft\Windows\Explorer", "HideRecommendedSection", Dword(1), DeleteValue)],
+        &[w(User, EXPLORER_POLICY, "HideRecommendedSection", Dword(1), DeleteValue)],
     )
     .explorer()
     .since(WINDOWS_11_22H2),
@@ -481,6 +575,26 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "taskbar",
         &[w(User, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings", "TaskbarEndTask", Dword(1), DeleteValue)],
     ),
+    tweak(
+        "news-and-interests",
+        "Turn off news and interests",
+        "Removes the weather and news button from the taskbar, and the news feed it opens.",
+        "taskbar",
+        &[w(Machine, r"SOFTWARE\Policies\Microsoft\Windows\Windows Feeds", "EnableFeeds", Dword(0), DeleteValue)],
+    )
+    .explorer()
+    .before(WINDOWS_11)
+    // The taskbar menu's own "Turn off".
+    .partly_by(&[seen(User, r"Software\Microsoft\Windows\CurrentVersion\Feeds", "ShellFeedsTaskbarViewMode", Dword(2))]),
+    tweak(
+        "cortana-button",
+        "Hide the Cortana button",
+        "Removes the Cortana button from the taskbar.",
+        "taskbar",
+        &[w(User, ADVANCED, "ShowCortanaButton", Dword(0), DeleteValue)],
+    )
+    .explorer()
+    .before(WINDOWS_11),
     // File Explorer
     tweak(
         "file-extensions",
@@ -520,6 +634,31 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "explorer",
         &[w(User, ADVANCED, "LaunchTo", Dword(1), DeleteValue)],
     ),
+    tweak(
+        "recent-files",
+        "Hide recent files",
+        "File Explorer's Home and Quick access stop listing the files you opened recently.",
+        "explorer",
+        &[w(User, EXPLORER, "ShowRecent", Dword(0), DeleteValue)],
+    )
+    .explorer(),
+    tweak(
+        "frequent-folders",
+        "Hide frequent folders",
+        "Quick access shows only the folders you pinned, not the ones you open often.",
+        "explorer",
+        &[w(User, EXPLORER, "ShowFrequent", Dword(0), DeleteValue)],
+    )
+    .explorer(),
+    tweak(
+        "office-files",
+        "Hide files from Office.com",
+        "File Explorer's Home stops suggesting files from your Microsoft 365 account.",
+        "explorer",
+        &[w(User, EXPLORER, "ShowCloudFilesInQuickAccess", Dword(0), DeleteValue)],
+    )
+    .explorer()
+    .since(WINDOWS_11_22H2),
     tweak(
         "hide-home",
         "Hide Home",
@@ -705,7 +844,9 @@ pub(super) const TWEAKS: &[Tweak] = &[
         "Makes Shut down turn the PC fully off. Starting up takes a few seconds longer, but drivers and updates load fresh, and another operating system on the PC can safely use the drive.",
         "system",
         &[w(Machine, r"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled", Dword(0), Set(Dword(1)))],
-    ),
+    )
+    // Fast Startup needs hibernation, which Cleanup can turn off.
+    .partly_by(&[seen(Machine, r"SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled", Dword(0))]),
     tweak(
         "notifications",
         "Turn off notifications",

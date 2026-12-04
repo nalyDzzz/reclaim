@@ -78,7 +78,7 @@ fn states(hive: &RegKey) -> Vec<NewAccountTweak> {
             id: t.id,
             name: t.name,
             mine: tweaks::is_tweak_applied(t),
-            for_new: t.writes.iter().all(|w| tweaks::is_applied_in(hive, w)),
+            for_new: tweaks::deciding(t).all(|w| tweaks::is_applied_in(hive, w)),
         })
         .filter(|t| t.mine || t.for_new)
         .collect()

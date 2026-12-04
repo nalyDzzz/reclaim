@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Lock, SearchX } from "lucide-react";
+import { CircleDashed, Lock, SearchX } from "lucide-react";
 import { api, errorMessage, type Tweak, type WindowsFeature } from "../../lib/api";
 import { plural } from "../../lib/format";
 import { useApp } from "../../state/app";
@@ -58,7 +58,7 @@ export function WindowsSettings() {
     setPending((s) => new Set(s).add(t.id));
     try {
       await api.setTweak(t.id, on);
-      setTweaks((list) => list?.map((x) => (x.id === t.id ? { ...x, applied: on } : x)) ?? null);
+      setTweaks((list) => list?.map((x) => (x.id === t.id ? { ...x, applied: on, partly: false } : x)) ?? null);
       settleTweak(t.id);
       if (t.restartExplorer) setNeedsExplorerRestart(true);
       if (t.signOut) setNeedsSignIn(true);
@@ -123,13 +123,19 @@ export function WindowsSettings() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className="text-[13.5px] text-ink">{t.name}</span>
+                        {t.partly && <Badge icon={<CircleDashed />}>Partly on</Badge>}
                         {t.blocked && (
                           <Badge tone="warn" icon={<Lock />}>
                             Needs administrator
                           </Badge>
                         )}
                       </div>
-                      <div className="mt-0.5 text-[12.5px] text-ink-3">{t.description}</div>
+                      <div className="mt-0.5 text-[12.5px] text-ink-3">
+                        {t.description}
+                        {t.partly && (
+                          <span className="text-ink-2"> Part of this is already set, maybe from Windows' own settings. Turn it on for the rest.</span>
+                        )}
+                      </div>
                     </div>
                     {pending.has(t.id) && <Spinner className="size-3.5" />}
                     <Switch

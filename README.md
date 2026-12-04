@@ -24,19 +24,19 @@ Bigger cleanups are listed separately and never chosen for you, since each one g
 
 **Startup.** Everything that starts with Windows in one list: the apps Task Manager shows, plus the scheduled tasks that run at sign-in or boot and the services your installed apps start automatically, which it doesn't. Apps use Task Manager's own switch, so the two always agree; tasks are disabled; services are set to start manually, so their app can still start them. Entries whose program is gone are flagged. Nothing is deleted.
 
-**Debloat.** Remove preinstalled Store apps, Widgets and Copilot included, with the commonly removed ones flagged and notes on the ones some people need (Xbox, Phone Link…). Run as administrator, Reclaim also removes the copy Windows keeps for new accounts, so feature updates don't put the app back; apps you removed earlier that Windows still keeps a copy of are listed separately. Plus about 70 reversible switches, searchable, in groups:
+**Debloat.** Remove preinstalled Store apps, Widgets and Copilot included, with the commonly removed ones flagged and notes on the ones some people need (Xbox, Phone Link…). Run as administrator, Reclaim also removes the copy Windows keeps for new accounts, so feature updates don't put the app back; apps you removed earlier that Windows still keeps a copy of are listed separately. Plus about 80 reversible switches, searchable, in groups:
 
-- Privacy: telemetry, activity history, app launch tracking, location, Find My Device, feedback prompts, online speech recognition, background Store apps
-- Ads and suggestions in Start, Settings, the lock screen, and the desktop (Spotlight), Bing in search, and apps Windows or device makers install on their own
+- Privacy: telemetry, activity history, app launch tracking, location, Find My Device, feedback prompts, online speech recognition, inking and typing personalization, your language list for websites, search history and cloud results, background Store apps
+- Ads and suggestions in Start, Settings, the lock screen, and the desktop (Spotlight), account notifications in Start, Bing and search highlights in search, and apps Windows or device makers install on their own
 - Copilot and AI: Copilot, Recall, Click to Do, the AI service, and the AI in Notepad and Paint
-- Microsoft Edge: ads and shopping, its prompts, Copilot and the sidebar, data collection, and running in the background
+- Microsoft Edge: ads and shopping, its prompts, Copilot and the sidebar, data collection, running in the background, and its desktop shortcut
 - OneDrive: uninstall it (with a warning when it's backing up your folders), hide it in File Explorer, turn off its ads, or keep it from running
 - Windows Update: driver updates, restarting while you're signed in, early feature updates, sharing updates with other PCs
-- Start and the taskbar, File Explorer (This PC, Home, Gallery, duplicate USB drives, the classic right-click menu), snapping and Alt+Tab, dark mode, transparency, and animations
+- Start and the taskbar (news and interests and the Cortana button on Windows 10), File Explorer (This PC, Home, Gallery, recent files, frequent folders, Office.com files, duplicate USB drives, the classic right-click menu), snapping and Alt+Tab, dark mode, transparency, and animations
 - Gaming (mouse acceleration, the Sticky Keys prompt, Game Bar) and system settings (Fast Startup, notifications, automatic drive encryption, Storage Sense, long paths, blue screen details)
 - Windows features: WSL, Windows Sandbox, Hyper-V, and .NET Framework 3.5
 
-Reclaim remembers what you changed and checks on each start whether Windows turned ads, suggestions, tracking, or AI back on, with one click to redo it.
+A switch that's only partly in place, say because you turned off part of it in Windows' own settings, says so. Reclaim remembers what you changed and checks on each start whether Windows turned ads, suggestions, tracking, or AI back on, with one click to redo it.
 
 **Quick setup.** Presets (Essentials, Privacy, Gaming, No AI) list every change before they make any, and can make a System Restore point first. Save your setup to a file and load it on another PC to repeat it there, or give accounts made later on this PC the same settings.
 

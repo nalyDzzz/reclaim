@@ -72,10 +72,28 @@ pub(super) struct Write {
     pub name: &'static str,
     pub value: Value,
     pub revert: Revert,
+    /// Tidies up along with the rest, but the setting works without it, so
+    /// it doesn't decide whether the switch is on.
+    pub optional: bool,
+    /// A missing value counts as in place, because Windows' default already
+    /// is this. Turning the switch off has to set the other value, then.
+    pub or_missing: bool,
 }
 
 pub(super) const fn w(hive: Hive, path: &'static str, name: &'static str, value: Value, revert: Revert) -> Write {
-    Write { hive, path, name, value, revert }
+    Write { hive, path, name, value, revert, optional: false, or_missing: false }
+}
+
+impl Write {
+    pub(super) const fn optional(mut self) -> Self {
+        self.optional = true;
+        self
+    }
+
+    pub(super) const fn or_missing(mut self) -> Self {
+        self.or_missing = true;
+        self
+    }
 }
 
 /// A setting that isn't a fixed set of registry values.
@@ -96,7 +114,12 @@ pub(super) struct Tweak {
     pub sign_out: bool,
     /// The first Windows build that has the setting.
     pub min_build: u32,
+    /// The first build that doesn't have it anymore.
+    pub end_build: u32,
     pub writes: &'static [Write],
+    /// Windows' own settings that do part of what the tweak does, so the
+    /// switch shows as partly on when one is set. Reclaim only reads them.
+    pub partly_by: &'static [Write],
     /// A key that has to exist for the tweak to make sense, like a service's.
     pub needs_key: Option<(Hive, &'static str)>,
     pub custom: Option<&'static Custom>,
@@ -121,7 +144,9 @@ pub(super) const fn tweak(
         restart_explorer: false,
         sign_out: false,
         min_build: 0,
+        end_build: u32::MAX,
         writes,
+        partly_by: &[],
         needs_key: None,
         custom: None,
         after: None,
@@ -157,6 +182,17 @@ impl Tweak {
         self
     }
 
+    /// Only builds before `build` have the setting.
+    pub(super) const fn before(mut self, build: u32) -> Self {
+        self.end_build = build;
+        self
+    }
+
+    pub(super) const fn partly_by(mut self, settings: &'static [Write]) -> Self {
+        self.partly_by = settings;
+        self
+    }
+
     pub(super) const fn needs(mut self, hive: Hive, path: &'static str) -> Self {
         self.needs_key = Some((hive, path));
         self
@@ -183,7 +219,7 @@ fn watched(tweak: &Tweak) -> bool {
 }
 
 fn supported(tweak: &Tweak, build: u32) -> bool {
-    build == 0 || build >= tweak.min_build
+    build == 0 || (tweak.min_build..tweak.end_build).contains(&build)
 }
 
 fn present(tweak: &Tweak) -> bool {
@@ -199,6 +235,9 @@ pub struct TweakState {
     description: &'static str,
     category: &'static str,
     applied: bool,
+    /// Off, but some of it is already in place, maybe from Windows' own
+    /// settings. Turning it on finishes the job.
+    partly: bool,
     requires_admin: bool,
     blocked: bool,
     restart_explorer: bool,
@@ -221,14 +260,18 @@ fn read_flags(key: Option<&RegKey>, name: &str, default: u32) -> u32 {
 /// loaded copy of one.
 pub(super) fn is_applied_in(base: &RegKey, write: &Write) -> bool {
     let key = open(base, write.path);
+    let missing = match &key {
+        Ok(k) => k.get_raw_value(write.name).is_err_and(|e| not_found(&e)),
+        Err(e) => not_found(e),
+    };
+    if write.or_missing && missing {
+        return true;
+    }
     match write.value {
         Value::Dword(v) => key.is_ok_and(|k| k.get_value::<u32, _>(write.name).is_ok_and(|cur| cur == v)),
         Value::Str(v) | Value::ExpandStr(v) => key.is_ok_and(|k| k.get_value::<String, _>(write.name).is_ok_and(|cur| cur == v)),
         Value::Flags { off, default } => read_flags(key.as_ref().ok(), write.name, default) & off == 0,
-        Value::Missing => match key {
-            Ok(k) => k.get_raw_value(write.name).is_err_and(|e| not_found(&e)),
-            Err(e) => not_found(&e),
-        },
+        Value::Missing => missing,
         Value::NoKey => key.is_err_and(|e| not_found(&e)),
     }
 }
@@ -295,11 +338,24 @@ pub(super) fn revert_in(base: &RegKey, write: &Write) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The writes that decide whether a tweak is on.
+pub(super) fn deciding(tweak: &Tweak) -> impl Iterator<Item = &Write> {
+    tweak.writes.iter().filter(|w| !w.optional)
+}
+
 pub(super) fn is_tweak_applied(tweak: &Tweak) -> bool {
     match tweak.custom {
         Some(c) => (c.applied)(),
-        None => tweak.writes.iter().all(is_applied),
+        None => deciding(tweak).all(is_applied),
     }
+}
+
+/// Whether some of an off tweak is in place: some of its own values, or one
+/// of Windows' own settings that does part of it. Values the tweak keeps
+/// when it's undone don't count, since Windows usually has them anyway.
+fn is_partly_applied(tweak: &Tweak) -> bool {
+    tweak.custom.is_none()
+        && (deciding(tweak).filter(|w| !matches!(w.revert, Revert::Keep)).any(is_applied) || tweak.partly_by.iter().any(is_applied))
 }
 
 fn requires_admin(tweak: &Tweak) -> bool {
@@ -308,12 +364,14 @@ fn requires_admin(tweak: &Tweak) -> bool {
 
 fn state(tweak: &Tweak, elevated: bool) -> TweakState {
     let requires_admin = requires_admin(tweak);
+    let applied = is_tweak_applied(tweak);
     TweakState {
         id: tweak.id,
         name: tweak.name,
         description: tweak.description,
         category: tweak.category,
-        applied: is_tweak_applied(tweak),
+        applied,
+        partly: !applied && is_partly_applied(tweak),
         requires_admin,
         blocked: requires_admin && !elevated,
         restart_explorer: tweak.restart_explorer,
@@ -564,5 +622,94 @@ mod tests {
         let raw = open(&hkcu, &root).unwrap().get_raw_value("").unwrap();
         assert_eq!(raw.vtype, REG_EXPAND_SZ);
         let _ = hkcu.delete_subkey_all(&root);
+    }
+
+    fn test_tweak(writes: Vec<Write>, partly_by: Vec<Write>) -> Tweak {
+        tweak("test", "Test", "", "system", Box::leak(writes.into_boxed_slice())).partly_by(Box::leak(partly_by.into_boxed_slice()))
+    }
+
+    #[test]
+    fn shows_partly_on_when_some_of_it_is_in_place() {
+        let root = test_key("partly");
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let key = hkcu.create_subkey(&root).unwrap().0;
+        let path = leak(root.clone());
+        let t = test_tweak(
+            vec![
+                w(Hive::User, path, "A", Value::Dword(0), Revert::DeleteValue),
+                w(Hive::User, path, "B", Value::Dword(0), Revert::DeleteValue),
+                w(Hive::User, path, "Kept", Value::Missing, Revert::Keep),
+                w(Hive::User, path, "Tidy", Value::Missing, Revert::Keep).optional(),
+            ],
+            vec![w(Hive::User, path, "Windows", Value::Dword(1), Revert::Keep)],
+        );
+        let s = || {
+            let s = state(&t, true);
+            (s.applied, s.partly)
+        };
+        // Kept is in place, as it usually is before the tweak, which says
+        // nothing about whether someone turned it on.
+        assert_eq!(s(), (false, false));
+        key.set_value("A", &0u32).unwrap();
+        assert_eq!(s(), (false, true));
+        key.set_value("B", &0u32).unwrap();
+        key.set_value("Tidy", &1u32).unwrap();
+        assert_eq!(s(), (true, false), "an optional value doesn't decide");
+        key.delete_value("A").unwrap();
+        key.delete_value("B").unwrap();
+        key.set_value("Windows", &1u32).unwrap();
+        assert_eq!(s(), (false, true), "Windows' own setting counts toward partly on");
+        let _ = hkcu.delete_subkey_all(&root);
+    }
+
+    #[test]
+    fn a_missing_value_can_count_as_windows_default() {
+        let root = test_key("default");
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let write = w(Hive::User, leak(root.clone()), "Opted", Value::Dword(0), Revert::Set(Value::Dword(1))).or_missing();
+        assert!(is_applied(&write), "no key at all is Windows' default");
+        revert_in(&hkcu, &write).unwrap();
+        assert!(!is_applied(&write));
+        apply_in(&hkcu, &write).unwrap();
+        assert!(is_applied(&write));
+        let _ = hkcu.delete_subkey_all(&root);
+    }
+
+    /// Deleting a value that counts as in place while it's missing would
+    /// leave the switch on after turning it off.
+    #[test]
+    fn default_counting_values_undo_to_a_value() {
+        for t in TWEAKS {
+            for w in t.writes.iter().filter(|w| w.or_missing) {
+                assert!(matches!(w.revert, Revert::Set(_)), "{}: {}", t.id, w.name);
+            }
+        }
+    }
+
+    #[test]
+    fn every_tweak_has_a_value_that_decides() {
+        for t in TWEAKS.iter().filter(|t| t.custom.is_none()) {
+            assert!(deciding(t).next().is_some(), "{}", t.id);
+        }
+    }
+
+    /// Reclaim only reads these, so a tweak mustn't also write one.
+    #[test]
+    fn windows_settings_read_for_partly_on_are_not_written() {
+        for t in TWEAKS {
+            for p in t.partly_by {
+                let same = |w: &Write| w.hive == p.hive && w.path.eq_ignore_ascii_case(p.path) && w.name.eq_ignore_ascii_case(p.name);
+                assert!(!t.writes.iter().any(same), "{} writes {}", t.id, p.name);
+            }
+        }
+    }
+
+    #[test]
+    fn windows_10_settings_stop_at_windows_11() {
+        let t = find("news-and-interests");
+        assert!(supported(t, 19045));
+        assert!(!supported(t, 22000));
+        assert!(!supported(t, 26100));
+        assert!(supported(find("bing-search"), 26100));
     }
 }

@@ -261,6 +261,8 @@ export interface Tweak {
     | "gaming"
     | "system";
   applied: boolean;
+  /** Off, but some of it is already in place, maybe from Windows' own settings. */
+  partly: boolean;
   requiresAdmin: boolean;
   blocked: boolean;
   restartExplorer: boolean;
