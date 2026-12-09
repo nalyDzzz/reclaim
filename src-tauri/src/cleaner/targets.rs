@@ -14,6 +14,10 @@ pub enum Kind {
     PreviousWindows,
     /// Replaced Windows Update components, removed by Windows' own handler.
     UpdateCleanup,
+    /// $WINDOWS.~BT, removed by Windows' own Disk Cleanup handler.
+    SetupFiles,
+    /// Windows Installer's cached packages that nothing uses, moved to the Recycle Bin.
+    InstallerPackages,
     /// hiberfil.sys, freed by turning hibernation off.
     Hibernation,
     /// Space Windows holds back for updates, freed by turning it off.
@@ -28,8 +32,14 @@ impl Kind {
         match self {
             Kind::PreviousWindows => Some(handlers::PREVIOUS_INSTALLATIONS),
             Kind::UpdateCleanup => Some(handlers::UPDATE_CLEANUP),
+            Kind::SetupFiles => Some(handlers::TEMPORARY_SETUP_FILES),
             _ => None,
         }
+    }
+
+    /// Whether cleaning moves files to the Recycle Bin instead of deleting them.
+    pub fn recycles(self) -> bool {
+        self == Kind::InstallerPackages
     }
 }
 
@@ -152,6 +162,34 @@ pub const TARGETS: &[Target] = &[
         kind: Kind::UpdateCleanup,
         gives_up: Some(
             "You can't uninstall an update to go back to the version it replaced. Windows removes these on its own about 30 days after an update anyway.",
+        ),
+    },
+    Target {
+        id: "setup-files",
+        name: "Temporary Windows installation files",
+        category: "large",
+        description: "What Windows setup downloaded and unpacked for an upgrade, kept in the hidden $WINDOWS.~BT folder. Windows' own cleanup removes them, the same as Settings does.",
+        patterns: &[],
+        requires_admin: true,
+        default_selected: false,
+        min_age_hours: 0,
+        processes: &[],
+        kind: Kind::SetupFiles,
+        gives_up: Some("If you upgraded Windows recently, you may not be able to go back to the previous version from Settings anymore."),
+    },
+    Target {
+        id: "installer-packages",
+        name: "Unused Windows Installer files",
+        category: "large",
+        description: r"Copies of app installers and updates that Windows keeps in C:\Windows\Installer so apps can repair and uninstall themselves. These belong to no installed app or update, usually because an uninstall or update didn't clean up after itself.",
+        patterns: &[],
+        requires_admin: true,
+        default_selected: false,
+        min_age_hours: 0,
+        processes: &[],
+        kind: Kind::InstallerPackages,
+        gives_up: Some(
+            "If an app turns out to need one anyway, it can't repair or uninstall itself until the file is back. They go to the Recycle Bin, so you can put them back until you empty it.",
         ),
     },
     Target {
@@ -392,6 +430,22 @@ pub const TARGETS: &[Target] = &[
         default_selected: true,
         min_age_hours: 0,
         processes: &["Spotify.exe"],
+        kind: Kind::Files,
+        gives_up: None,
+    },
+    Target {
+        id: "nvidia-downloads",
+        name: "NVIDIA driver downloads",
+        category: "apps",
+        description: "Driver and app installers that the NVIDIA app or GeForce Experience downloaded and already installed. It downloads them again if it needs to.",
+        // Only the downloads, each in a folder named by a 32-character hash.
+        // The app's settings and the update it's unpacked stay.
+        patterns: &[r"%ProgramData%\NVIDIA Corporation\Downloader\????????????????????????????????"],
+        requires_admin: false,
+        default_selected: true,
+        // Spares a download that's still going.
+        min_age_hours: 24,
+        processes: &[],
         kind: Kind::Files,
         gives_up: None,
     },

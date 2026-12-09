@@ -2,6 +2,7 @@
 
 mod handlers;
 mod hibernation;
+mod installer_packages;
 mod previous_windows;
 mod reserved_storage;
 mod restore_points;
@@ -42,6 +43,8 @@ pub struct TargetInfo {
     requires_admin: bool,
     default_selected: bool,
     gives_up: Option<&'static str>,
+    /// Cleaning moves files to the Recycle Bin instead of deleting them.
+    recycles: bool,
 }
 
 #[tauri::command]
@@ -56,6 +59,7 @@ pub fn cleanup_targets() -> Vec<TargetInfo> {
             requires_admin: t.requires_admin,
             default_selected: t.default_selected,
             gives_up: t.gives_up,
+            recycles: t.kind.recycles(),
         })
         .collect()
 }
@@ -107,13 +111,15 @@ pub struct CleanReport {
     freed_bytes: u64,
     deleted_files: u64,
     failed_files: u64,
+    /// Moved to the Recycle Bin, so only freed once it's emptied. Not part of `freed_bytes`.
+    recycled_bytes: u64,
     /// Why a cleanup that isn't a file-by-file delete stopped or fell short.
     error: Option<String>,
 }
 
 impl CleanReport {
     fn new(id: &'static str) -> Self {
-        CleanReport { id, freed_bytes: 0, deleted_files: 0, failed_files: 0, error: None }
+        CleanReport { id, freed_bytes: 0, deleted_files: 0, failed_files: 0, recycled_bytes: 0, error: None }
     }
 }
 
@@ -403,6 +409,8 @@ fn analyze_target(t: &Target, elevated: bool, fresh: bool, running: &HashSet<Str
             (report.bytes, report.files, report.found) = (stats.bytes, stats.files, true);
         }
         Kind::PreviousWindows => previous_windows::analyze(&mut report, elevated, fresh),
+        Kind::SetupFiles => analyze_setup_files(&mut report, elevated, fresh),
+        Kind::InstallerPackages => installer_packages::analyze(&mut report, elevated),
         Kind::Hibernation => hibernation::analyze(&mut report),
         Kind::ReservedStorage => reserved_storage::analyze(&mut report, elevated),
         Kind::RestorePoints => restore_points::analyze(&mut report, elevated),
@@ -424,6 +432,24 @@ fn analyze_target(t: &Target, elevated: bool, fresh: bool, running: &HashSet<Str
     report
 }
 
+/// $WINDOWS.~BT, where Windows setup works on an upgrade. Without
+/// administrator rights most of it can't be read, so its size is unknown.
+fn analyze_setup_files(report: &mut TargetReport, elevated: bool, fresh: bool) {
+    let folder = system_root().join("$WINDOWS.~BT");
+    report.found = fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir() && !is_link(&m));
+    if !report.found || !elevated {
+        return;
+    }
+    match handlers::measure(handlers::TEMPORARY_SETUP_FILES, true, fresh) {
+        Ok(bytes) => report.bytes = bytes,
+        Err(e) => report.note = Some(format!("{e:#}")),
+    }
+    if report.bytes == 0 && report.note.is_none() {
+        report.note =
+            Some("Windows' own cleanup isn't offering to remove it right now, which it does while an upgrade is under way.".into());
+    }
+}
+
 /// Windows Update has installed something that needs a restart to finish.
 /// Until then the component store can't be cleaned up fully.
 fn servicing_restart_pending() -> bool {
@@ -439,8 +465,9 @@ pub async fn run_cleanup(ids: Vec<String>, on_step: Channel<CleanStep>) -> CmdRe
         let mut targets = find_targets(&ids);
         targets.retain(|t| !t.requires_admin || elevated);
         // Files first: they're quick, so their space shows up while Windows
-        // works through the slow ones.
-        targets.sort_by_key(|t| t.kind.handler().is_some());
+        // works through the slow ones. What goes to the Recycle Bin waits
+        // until it's been emptied, so it stays there to be put back.
+        targets.sort_by_key(|t| (t.kind.handler().is_some(), t.kind.recycles()));
         crate::pool::run_isolated("cleanup", || {
             targets
                 .into_iter()
@@ -474,7 +501,8 @@ fn clean_target(t: &Target, elevated: bool, on_step: &Channel<CleanStep>) -> Cle
             report.deleted_files = before.files.saturating_sub(after.files);
             report.failed_files = after.files;
         }
-        Kind::UpdateCleanup => run_handler(t, elevated, on_step, &mut report),
+        Kind::UpdateCleanup | Kind::SetupFiles => run_handler(t, elevated, on_step, &mut report),
+        Kind::InstallerPackages => installer_packages::recycle(&mut report),
         Kind::RestorePoints => restore_points::clean(&mut report),
         Kind::Hibernation => {
             let before = hibernation::file_size().unwrap_or(0);
@@ -579,6 +607,16 @@ fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nvidia_downloads_leave_the_apps_own_files() {
+        let target = TARGETS.iter().find(|t| t.id == "nvidia-downloads").unwrap();
+        let folder = target.patterns[0].rsplit('\\').next().unwrap();
+        assert!(paths::wildcard_match(folder, "24b09d81f51cd7b142f20aeed77922ef"));
+        for kept in ["latest", "config", "PostProcessing", "status.json", "gfeupdate.json"] {
+            assert!(!paths::wildcard_match(folder, kept), "{kept}");
+        }
+    }
 
     #[test]
     fn target_ids_are_unique() {

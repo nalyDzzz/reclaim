@@ -159,6 +159,8 @@ export interface CleanupTarget {
   defaultSelected: boolean;
   /** What cleaning it gives up, said before anything happens. */
   givesUp: string | null;
+  /** Cleaning moves files to the Recycle Bin instead of deleting them. */
+  recycles: boolean;
 }
 
 export interface TargetReport {
@@ -183,6 +185,8 @@ export interface CleanReport {
   freedBytes: number;
   deletedFiles: number;
   failedFiles: number;
+  /** Moved to the Recycle Bin, so only freed once it's emptied. Not part of `freedBytes`. */
+  recycledBytes: number;
   /** Why a cleanup that isn't a file-by-file delete stopped or fell short. */
   error: string | null;
 }
@@ -337,8 +341,11 @@ export const api = {
   measurePrograms: (items: { id: string; path: string }[]) =>
     invoke<Record<string, number>>("measure_programs", { items }),
   programIcon: (id: string) => invoke<string | null>("program_icon", { id }),
+  /** `quiet` uses the app's silent uninstall when it has one, and its usual uninstaller when not. */
   runUninstaller: (id: string, quiet = false) =>
     invoke<UninstallOutcome>("run_uninstaller", { id, quiet }),
+  /** Which of these apps can uninstall without asking anything, by ID. */
+  canUninstallSilently: (ids: string[]) => invoke<Record<string, boolean>>("can_uninstall_silently", { ids }),
   scanLeftovers: (query: {
     programId: string;
     name: string;

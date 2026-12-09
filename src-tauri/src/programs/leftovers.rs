@@ -767,7 +767,7 @@ const RECYCLE_FAILED: &str =
 
 /// How many bytes the Recycle Bin on `path`'s drive holds, or 0 when it's
 /// turned off. None when Windows has no settings recorded for the drive.
-fn recycle_bin_capacity(path: &Path) -> Option<u64> {
+pub(crate) fn recycle_bin_capacity(path: &Path) -> Option<u64> {
     use windows::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
     use windows::core::{HSTRING, PCWSTR};
     let mut mount = [0u16; 261];

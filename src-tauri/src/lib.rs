@@ -55,6 +55,7 @@ pub fn run() {
             programs::measure_programs,
             programs::icon::program_icon,
             programs::uninstall::run_uninstaller,
+            programs::uninstall::can_uninstall_silently,
             programs::leftovers::scan_leftovers,
             programs::leftovers::remove_leftovers,
             programs::leftovers::release_from_shell,

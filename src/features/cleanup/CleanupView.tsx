@@ -98,14 +98,22 @@ export function CleanupView() {
         },
       );
       const freed = done.reduce((s, r) => s + r.freedBytes, 0);
+      const recycled = done.reduce((s, r) => s + r.recycledBytes, 0);
       const failed = done.reduce((s, r) => s + r.failedFiles, 0);
       const stopped = done.filter((r) => r.error);
       addReclaimed(freed);
       const details = [
+        recycled > 0 ? `${formatBytes(recycled)} went to the Recycle Bin, and is freed once you empty it.` : null,
         failed > 0 ? `${plural(failed, "file")} were in use and skipped.` : null,
         ...stopped.map((r) => `${targets.find((t) => t.id === r.id)?.name ?? r.id}: ${r.error}`),
       ].filter(Boolean);
-      toast(stopped.length > 0 && freed === 0 ? "Cleanup didn't finish" : `Freed ${formatBytes(freed)}`, {
+      const title =
+        stopped.length > 0 && freed === 0 && recycled === 0
+          ? "Cleanup didn't finish"
+          : freed === 0 && recycled > 0
+            ? `Moved ${formatBytes(recycled)} to the Recycle Bin`
+            : `Freed ${formatBytes(freed)}`;
+      toast(title, {
         tone: stopped.length > 0 ? "warn" : "good",
         detail: details.length > 0 ? details.join(" ") : undefined,
       });
@@ -251,9 +259,11 @@ export function CleanupView() {
           }
         >
           <p className="mb-3">
-            {chosenTradeOffs.length > 0
-              ? "Read what each one gives up first. Deleted files can't be brought back, and files that are in use are skipped."
-              : "These files are deleted permanently. Files that are in use are skipped."}
+            {chosenTradeOffs.length === 0
+              ? "These files are deleted permanently. Files that are in use are skipped."
+              : chosen.some((t) => !t.recycles)
+                ? "Read what each one gives up first. Deleted files can't be brought back, and files that are in use are skipped."
+                : "Read what each one gives up first."}
           </p>
           <ul className="flex flex-col divide-y divide-line rounded-lg border border-line">
             {chosen.map((t) => (
@@ -320,7 +330,8 @@ function TargetRow({
   // Admin-only locations may be unreadable, so zero there means "unknown".
   const empty = report && report.bytes === 0 && !blocked;
   const disabled = !report || blocked || empty;
-  const showResult = result && (result.freedBytes > 0 || result.failedFiles > 0 || result.error);
+  const showResult = result && (result.freedBytes > 0 || result.recycledBytes > 0 || result.failedFiles > 0 || result.error);
+  const moved = result && (result.freedBytes > 0 || result.recycledBytes > 0);
   return (
     <li
       onClick={() => !disabled && onToggle(!checked)}
@@ -387,7 +398,8 @@ function TargetRow({
             )}
             <span className="text-ink-2">
               {result.freedBytes > 0 && `Freed ${formatBytes(result.freedBytes)}`}
-              {result.freedBytes > 0 && (result.failedFiles > 0 || result.error) && " · "}
+              {result.recycledBytes > 0 && `Moved ${formatBytes(result.recycledBytes)} to the Recycle Bin`}
+              {moved && (result.failedFiles > 0 || result.error) && " · "}
               {result.failedFiles > 0 && <span className="text-ink-3">{plural(result.failedFiles, "file")} in use, skipped</span>}
               {result.error}
             </span>

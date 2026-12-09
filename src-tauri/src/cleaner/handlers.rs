@@ -42,6 +42,10 @@ pub struct Handler {
 /// "Previous Windows installation(s)": Windows.old.
 pub const PREVIOUS_INSTALLATIONS: Handler = Handler { key: "Previous Installations", dll: "setupcln.dll" };
 
+/// "Temporary Windows installation files": what Windows setup downloaded
+/// and unpacked for an upgrade, in $WINDOWS.~BT.
+pub const TEMPORARY_SETUP_FILES: Handler = Handler { key: "Temporary Setup Files", dll: "setupcln.dll" };
+
 /// "Windows Update Cleanup": superseded components in the component store
 /// (WinSxS), removed the way `DISM /Online /Cleanup-Image
 /// /StartComponentCleanup` does.
@@ -252,8 +256,7 @@ mod tests {
     #[ignore = "asks Windows' cleanup handlers to scan this PC"]
     fn scans_this_pc() {
         let elevated = crate::system::is_elevated();
-        let temp_setup = Handler { key: "Temporary Setup Files", dll: "setupcln.dll" };
-        for handler in [PREVIOUS_INSTALLATIONS, UPDATE_CLEANUP, temp_setup] {
+        for handler in [PREVIOUS_INSTALLATIONS, UPDATE_CLEANUP, TEMPORARY_SETUP_FILES] {
             println!("{} (elevated {elevated}): {:?}", handler.key, measure(handler, elevated, true));
         }
     }
