@@ -98,7 +98,9 @@ impl Write {
 
 /// A setting that isn't a fixed set of registry values.
 pub(super) struct Custom {
-    pub applied: fn() -> bool,
+    /// Whether each part of it is in place. It's on when all of them are,
+    /// and partly on when some are.
+    pub parts: fn() -> Vec<bool>,
     pub set: fn(bool) -> anyhow::Result<()>,
     /// Whether this PC has the thing the tweak changes.
     pub present: fn() -> bool,
@@ -345,7 +347,10 @@ pub(super) fn deciding(tweak: &Tweak) -> impl Iterator<Item = &Write> {
 
 pub(super) fn is_tweak_applied(tweak: &Tweak) -> bool {
     match tweak.custom {
-        Some(c) => (c.applied)(),
+        Some(c) => {
+            let parts = (c.parts)();
+            !parts.is_empty() && parts.iter().all(|&p| p)
+        }
         None => deciding(tweak).all(is_applied),
     }
 }
@@ -354,8 +359,10 @@ pub(super) fn is_tweak_applied(tweak: &Tweak) -> bool {
 /// of Windows' own settings that does part of it. Values the tweak keeps
 /// when it's undone don't count, since Windows usually has them anyway.
 fn is_partly_applied(tweak: &Tweak) -> bool {
-    tweak.custom.is_none()
-        && (deciding(tweak).filter(|w| !matches!(w.revert, Revert::Keep)).any(is_applied) || tweak.partly_by.iter().any(is_applied))
+    match tweak.custom {
+        Some(c) => (c.parts)().contains(&true),
+        None => deciding(tweak).filter(|w| !matches!(w.revert, Revert::Keep)).any(is_applied) || tweak.partly_by.iter().any(is_applied),
+    }
 }
 
 fn requires_admin(tweak: &Tweak) -> bool {

@@ -32,7 +32,7 @@ Bigger cleanups are listed separately and never chosen for you, since each one g
 - Microsoft Edge: ads and shopping, its prompts, Copilot and the sidebar, data collection, running in the background, and its desktop shortcut
 - OneDrive: uninstall it (with a warning when it's backing up your folders), hide it in File Explorer, turn off its ads, or keep it from running
 - Windows Update: driver updates, restarting while you're signed in, early feature updates, sharing updates with other PCs
-- Start and the taskbar (news and interests and the Cortana button on Windows 10), File Explorer (This PC, Home, Gallery, recent files, frequent folders, Office.com files, duplicate USB drives, the classic right-click menu), snapping and Alt+Tab, dark mode, transparency, and animations
+- Start and the taskbar (news and interests and the Cortana button on Windows 10), File Explorer (This PC, Home, Gallery, recent files, frequent folders, Office.com files, duplicate USB drives, the classic right-click menu), snapping and Alt+Tab, dark mode, transparency, animations, and the shadows and other visual effects in Performance Options
 - Gaming (mouse acceleration, the Sticky Keys prompt, Game Bar) and system settings (Fast Startup, notifications, automatic drive encryption, Storage Sense, long paths, blue screen details)
 - Windows features: WSL, Windows Sandbox, Hyper-V, and .NET Framework 3.5
 

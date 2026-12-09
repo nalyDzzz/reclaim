@@ -2,7 +2,7 @@
 //! The values are the ones Windows' own Settings, or a documented policy,
 //! writes.
 
-use super::custom::{ANIMATIONS, ONEDRIVE_IN_EXPLORER, apply_mouse_now, broadcast_theme};
+use super::custom::{ANIMATIONS, ONEDRIVE_IN_EXPLORER, VISUAL_EFFECTS, apply_mouse_now, broadcast_theme};
 use super::tweaks::{Hive, Revert, Tweak, Value, Write, custom, tweak, w};
 
 use Hive::{Machine, User, Users};
@@ -11,7 +11,7 @@ use Value::{Dword, ExpandStr, Flags, Missing, NoKey, Str};
 
 pub(super) const MOUSE: &str = r"Control Panel\Mouse";
 const CDM: &str = r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
-const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+pub(super) const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 const SEARCH: &str = r"Software\Microsoft\Windows\CurrentVersion\Search";
 const SEARCH_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings";
@@ -776,10 +776,19 @@ pub(super) const TWEAKS: &[Tweak] = &[
     custom(
         "animations",
         "Turn off animations",
-        "Windows open, close, and minimize without animating, and menus appear right away. Feels snappier on slower PCs.",
+        "Windows open, close, minimize, and maximize without animating, the taskbar doesn't animate, and menus appear right away. Feels snappier on slower PCs.",
         "appearance",
         &ANIMATIONS,
-    ),
+    )
+    .explorer(),
+    custom(
+        "visual-effects",
+        "Turn off shadows and other visual effects",
+        "Removes the shadows under windows and desktop icon names, moves windows as an outline while you drag them, makes the box you drag to select files an outline instead of see-through, and stops pointing at a taskbar preview from showing that window full size. Text smoothing and thumbnails stay. Helps on slower PCs.",
+        "appearance",
+        &VISUAL_EFFECTS,
+    )
+    .explorer(),
     // Gaming
     tweak(
         "mouse-acceleration",
