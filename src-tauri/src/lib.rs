@@ -1,4 +1,5 @@
 mod cleaner;
+mod crash_log;
 mod debloat;
 mod dism;
 mod error;
@@ -16,6 +17,10 @@ use tauri::window::{Effect, EffectsBuilder};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    // Where Tauri keeps the app's local data. Set up first, so it also
+    // covers the elevated helper.
+    crash_log::install(paths::known().local_app_data.join(&context.config().identifier));
     if launch::run_leftover_helper() {
         return;
     }
@@ -92,6 +97,6 @@ pub fn run() {
             startup::set_startup_item,
             startup::file_icon,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Reclaim");
 }
