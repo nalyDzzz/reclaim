@@ -837,7 +837,7 @@ fn remove_one(item: &Leftover, permanent: bool) -> anyhow::Result<()> {
                 Some(capacity) if item.size_bytes > capacity => {
                     return Err(Refused::TooBigForRecycleBin("Too large for the Recycle Bin on this drive.").into());
                 }
-                _ => trash::delete(path).map_err(|_| Refused::Denied(RECYCLE_FAILED))?,
+                _ => paths::recycle(&[path]).map_err(|_| Refused::Denied(RECYCLE_FAILED))?,
             }
         }
         LeftoverKind::Service | LeftoverKind::ScheduledTask | LeftoverKind::FirewallRule => registrations::remove(item)?,

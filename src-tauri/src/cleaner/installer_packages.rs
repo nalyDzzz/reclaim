@@ -128,13 +128,8 @@ pub fn recycle(report: &mut CleanReport) {
         }
         _ => {}
     }
-    let paths: Vec<PathBuf> = unused.files.iter().map(|(path, _)| path.clone()).collect();
-    // A thread of its own: `trash` sets up COM its own way, and gives up if the thread already has.
-    let moved = std::thread::Builder::new()
-        .name("recycle-installer-files".into())
-        .spawn(move || trash::delete_all(&paths).is_ok())
-        .map(|thread| thread.join().unwrap_or(false))
-        .unwrap_or(false);
+    let paths: Vec<&Path> = unused.files.iter().map(|(path, _)| path.as_path()).collect();
+    let moved = crate::paths::recycle(&paths).is_ok();
     for (path, size) in &unused.files {
         if path.exists() {
             report.failed_files += 1;

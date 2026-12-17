@@ -609,7 +609,7 @@ pub async fn delete_scan_item(id: u32, permanent: bool, state: State<'_, ScanSta
                 fs::remove_file(&target)?;
             }
         } else {
-            trash::delete(&target).map_err(|e| anyhow::anyhow!("{e}"))?;
+            paths::recycle(&[&target])?;
         }
         Ok(())
     })

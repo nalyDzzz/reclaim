@@ -391,6 +391,18 @@ pub fn path_stats(path: &Path) -> DirStats {
     }
 }
 
+/// Moves `paths` to the Recycle Bin. `trash` sets COM up on the thread it
+/// runs on, and panics if the thread has it set up another way, which closes
+/// the app. Reclaim's shortcut and scheduled task lookups leave pooled
+/// threads that way, so this always runs on a thread of its own.
+pub fn recycle<P: AsRef<Path> + Sync>(paths: &[P]) -> anyhow::Result<()> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().name("recycle".into()).spawn_scoped(scope, || trash::delete_all(paths))?;
+        thread.join().map_err(|_| anyhow::anyhow!("Moving to the Recycle Bin failed"))??;
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,6 +442,28 @@ mod tests {
         let Some(short) = short_path(&k.program_files) else { return };
         assert!(is_protected(&short), "{} should be protected", short.display());
         assert_eq!(normalize(&long_path(&short)), normalize(&k.program_files));
+    }
+
+    #[test]
+    fn recycles_from_a_thread_already_set_up_for_com() {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        // What a leftover scan's shortcut and scheduled task lookups leave behind.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let file = std::env::temp_dir().join(format!("reclaim-recycle-test-{}.txt", std::process::id()));
+        fs::write(&file, b"x").unwrap();
+        let result = recycle(&[&file]);
+        let gone = !file.exists();
+        // Purged again so the test leaves nothing in the Recycle Bin. `trash`
+        // can't run on this thread either.
+        let name = file.file_name().unwrap().to_owned();
+        let _ = std::thread::spawn(move || {
+            let ours: Vec<_> = trash::os_limited::list().unwrap_or_default().into_iter().filter(|item| item.name == name).collect();
+            trash::os_limited::purge_all(ours)
+        })
+        .join();
+        let _ = fs::remove_file(&file);
+        result.unwrap();
+        assert!(gone);
     }
 
     #[test]
